@@ -14,6 +14,7 @@ def generate_episode_summary(
     segments: list[dict],
     episode_title: str,
     model_id: str | None = None,
+    client=None,
 ) -> str:
     """Summarise a podcast episode transcript in 2–4 sentences.
 
@@ -22,6 +23,9 @@ def generate_episode_summary(
         episode_title: Episode title for context.
         model_id: Bedrock model ID. Defaults to BEDROCK_MODEL_ID env var,
                   then "us.anthropic.claude-sonnet-4-6".
+        client: Optional object with a Bedrock ``converse()`` signature used
+                instead of a fresh ``bedrock-runtime`` client.  Only the LM
+                Studio shadow comparison passes one.
 
     Returns:
         A 2–4 sentence plain-text summary, or "" on any failure.
@@ -46,7 +50,8 @@ def generate_episode_summary(
 
     try:
         region = settings.get("AWS_DEFAULT_REGION")
-        client = boto3.client("bedrock-runtime", region_name=region)
+        if client is None:
+            client = boto3.client("bedrock-runtime", region_name=region)
 
         response = retry_aws_call(
             lambda: client.converse(

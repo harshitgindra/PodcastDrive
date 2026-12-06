@@ -216,7 +216,14 @@ def _narrow_oversized_segment(
         return []
 
 
-def detect_ads(segments: list[dict], ad_hints: str = "") -> list[AdSegment]:
+def detect_ads(
+    segments: list[dict],
+    ad_hints: str = "",
+    *,
+    client=None,
+    detect_model_id: str | None = None,
+    verify_model_id: str | None = None,
+) -> list[AdSegment]:
     """Ask AWS Bedrock to identify ad segments in *segments*.
 
     Uses the Bedrock Converse API with the model specified by
@@ -238,6 +245,12 @@ def detect_ads(segments: list[dict], ad_hints: str = "") -> list[AdSegment]:
             podcast (e.g. "ads always start with 'Let's hear from our sponsor'").
             Injected into the detection prompt as an extra context section when
             non-empty.  Sourced from ``PodcastConfig.ad_hints``.
+        client: Optional object with a Bedrock ``converse()`` signature to use
+            instead of a fresh ``bedrock-runtime`` client.  Production never
+            passes it; the LM Studio shadow comparison (``llm_shadow``) does.
+        detect_model_id: Model for the first pass, overriding the settings.
+        verify_model_id: Model for narrowing and verification, overriding the
+            settings.
 
     Returns:
         List of ``{"start": float, "end": float}`` dicts for ad intervals.
@@ -255,8 +268,8 @@ def detect_ads(segments: list[dict], ad_hints: str = "") -> list[AdSegment]:
     region = settings.get("AWS_DEFAULT_REGION")
     # BEDROCK_DETECT_MODEL_ID overrides BEDROCK_MODEL_ID for detection (first-pass).
     # Use a cheaper model here (e.g. Haiku) and keep Sonnet for verification.
-    _verify_model = settings.get("BEDROCK_MODEL_ID")
-    model_id = settings.get("BEDROCK_DETECT_MODEL_ID") or _verify_model
+    _verify_model = verify_model_id or settings.get("BEDROCK_MODEL_ID")
+    model_id = detect_model_id or settings.get("BEDROCK_DETECT_MODEL_ID") or _verify_model
     max_chars = settings.get("AD_DETECT_MAX_CHARS")
     overlap_secs = settings.get("AD_DETECT_OVERLAP_SECS")
 
@@ -268,7 +281,7 @@ def detect_ads(segments: list[dict], ad_hints: str = "") -> list[AdSegment]:
         overlap_secs,
     )
 
-    bedrock = _pkg().boto3.client("bedrock-runtime", region_name=region)
+    bedrock = client if client is not None else _pkg().boto3.client("bedrock-runtime", region_name=region)
     all_ads: list[AdSegment] = []
     episode_duration = segments[-1]["end"] if segments else 0.0
 

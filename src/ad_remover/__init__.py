@@ -90,6 +90,7 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
+import time
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
@@ -326,6 +327,25 @@ def _generate_summary(
     return summary
 
 
+def _shadow_capture(*, video_id: str, **fields) -> None:
+    """Hand Bedrock's fresh detection to the LM Studio shadow comparison.
+
+    Off unless ``LLM_SHADOW_ENABLED=true``.  Deliberately catches *every*
+    exception, unlike :data:`_OPERATIONAL_ERRORS` below: the shadow exists only
+    to collect evidence, so even a bug in it must never change what this run
+    publishes.  ``eval-`` episodes are the evaluator's re-check of cleaned
+    audio, not new detections, and are skipped.
+    """
+    if not settings.get("LLM_SHADOW_ENABLED") or video_id.startswith("eval-"):
+        return
+    try:
+        import llm_shadow
+
+        llm_shadow.capture(video_id=video_id, **fields)
+    except Exception as exc:  # noqa: BLE001 - see docstring
+        logger.warning("[AdRemover] LLM shadow capture failed for %s (ignored): %s", video_id, exc)
+
+
 # Failures we expect from the outside world (ffmpeg, AWS, network, malformed
 # responses) and can absorb inside remove_ads() by falling back to the original
 # file.  Anything outside this tuple — TypeError, AttributeError, KeyError and
@@ -522,15 +542,28 @@ def remove_ads(
         logger.error("[AdRemover] Transcription failed for %s: %s — using original file", video_id, exc, exc_info=True)
         return mp3_path, [], "TRANSCRIBE_FAILED"
 
+    _detect_started = time.monotonic()
     try:
         ad_segments = detect_ads(segments, ad_hints=ad_hints)
     except _OPERATIONAL_ERRORS as exc:
         logger.error("[AdRemover] Ad detection failed for %s: %s — using original file", video_id, exc, exc_info=True)
         return mp3_path, [], "DETECT_FAILED"
+    _detect_secs = time.monotonic() - _detect_started
 
     # Save detection result to cache so retries (after splice failure) skip Bedrock
     if use_cache and _bucket and _s3:
         _save_ad_segments_cache(_s3, _bucket, video_id, ad_segments, cache_namespace)
+
+    _shadow_capture(
+        video_id=video_id,
+        namespace=cache_namespace,
+        title=episode_title,
+        ad_hints=ad_hints,
+        duration_secs=duration_secs,
+        transcript=segments,
+        bedrock_ads=ad_segments,
+        bedrock_detect_secs=_detect_secs,
+    )
 
     # Detect silence once for reuse in both music detection and boundary snapping
     _silences: list[dict] | None = None

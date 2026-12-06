@@ -346,6 +346,38 @@ SECTIONS: Final[tuple[tuple[str, tuple[Setting, ...]], ...]] = (
         ),
     ),
     (
+        "LM Studio shadow comparison",
+        (
+            _b(
+                "LLM_SHADOW_ENABLED",
+                False,
+                "Record every fresh Bedrock ad detection (plus its transcript) so llm_shadow can replay "
+                "it through LM Studio and compare. Never changes what a run publishes.",
+            ),
+            _s(
+                "LLM_SHADOW_DIR",
+                "shadow",
+                "Local directory for shadow captures, results and report.md. Relative paths resolve "
+                "against the repository root.",
+            ),
+            _s("LMSTUDIO_BASE_URL", "http://localhost:1234/v1", "LM Studio OpenAI-compatible API base URL."),
+            _s(
+                "LMSTUDIO_MODEL",
+                "",
+                "LM Studio model identifier, used for every shadow call: detection, narrowing, verification and summaries.",
+            ),
+            _f("LMSTUDIO_TIMEOUT_SECS", 900.0, "Timeout for one LM Studio request, including model load."),
+            _i(
+                "LLM_SHADOW_MAX_EPISODES", 20, "Most captures one replay run processes; the rest wait for the next run."
+            ),
+            _f(
+                "LLM_SHADOW_BUDGET_SECS",
+                7200.0,
+                "Stop starting new episodes after this many seconds of replay, so a slow model cannot run all day.",
+            ),
+        ),
+    ),
+    (
         "ffmpeg / ffprobe timeouts",
         (
             _s(

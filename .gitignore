@@ -228,6 +228,8 @@ _LocalNotes.md
 .claude/
 .cline/
 reports/
+# LM Studio shadow comparison data (transcripts + results); see src/llm_shadow.py
+/shadow/
 .syncstuffs_meta.json
 /test_output
 .syncstuffs.bundle
