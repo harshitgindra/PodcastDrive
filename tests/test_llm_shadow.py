@@ -466,3 +466,100 @@ class TestReplayLimits:
         llm_shadow.replay(client)
         (result,) = _results(shadow_env)
         assert result["local"]["error"] == "ValueError: weird"
+
+
+# ---------------------------------------------------------------------------
+# Review fixes: honest gates and a queue that cannot jam
+# ---------------------------------------------------------------------------
+
+
+class TestReviewFixes:
+    def test_failed_verify_call_marks_episode_as_error(self, shadow_env, monkeypatch):
+        """detect_ads swallows verify/narrow failures; the shadow must not score them as answers."""
+        monkeypatch.setenv("AD_VERIFY_THRESHOLD_SECS", "10")
+        _capture(shadow_env)
+        client = FakeClient()
+        original = client.converse
+
+        def converse(**kw):
+            if kw["messages"][-1]["content"][0]["text"] == "{":
+                client.calls.append({"ok": False, "error": "timed out"})
+                raise LMStudioError("timed out")
+            return original(**kw)
+
+        client.converse = converse
+        llm_shadow.replay(client)
+        (result,) = _results(shadow_env)
+        assert "1 LM Studio call(s) failed" in result["local"]["error"]
+        assert result["comparison"] is None
+
+    def test_server_gone_during_verify_leaves_capture_pending(self, shadow_env, monkeypatch):
+        monkeypatch.setenv("AD_VERIFY_THRESHOLD_SECS", "10")
+        _capture(shadow_env)
+        client = FakeClient()
+        original_converse, original_preflight = client.converse, client.preflight
+        state = {"n": 0}
+
+        def converse(**kw):
+            if kw["messages"][-1]["content"][0]["text"] == "{":
+                client.calls.append({"ok": False, "error": "refused"})
+                raise LMStudioError("refused")
+            return original_converse(**kw)
+
+        def preflight():
+            state["n"] += 1
+            return original_preflight() if state["n"] == 1 else (False, "refused")
+
+        client.converse, client.preflight = converse, preflight
+        assert llm_shadow.replay(client)["processed"] == 0
+        assert len(list((shadow_env / "pending").iterdir())) == 1
+
+    def test_agreement_ignores_episodes_where_neither_found_ads(self):
+        ad = [{"start": 10.0, "end": 70.0}]
+        r = build_report([_result([], []), _result([], []), _result(ad, [])])
+        assert r["agreement_pct"] == 0.0
+
+    def test_extra_cuts_with_no_bedrock_ads_fail_the_gate(self):
+        r = build_report([_result([], [{"start": 0.0, "end": 300.0}]) for _ in range(20)])
+        assert r["extra_pct"] == 100.0
+        assert r["ready"] is False
+
+    def test_any_replay_crash_quarantines_the_capture_and_continues(self, shadow_env, monkeypatch):
+        _capture(shadow_env, video_id="a")
+        _capture(shadow_env, video_id="b")
+        real = llm_shadow._replay_one
+        monkeypatch.setattr(
+            llm_shadow,
+            "_replay_one",
+            lambda record, client: (
+                (_ for _ in ()).throw(KeyError("x")) if record["video_id"] == "a" else real(record, client)
+            ),
+        )
+        summary = llm_shadow.replay(FakeClient())
+        assert summary["processed"] == 1
+        assert summary["errors"] == 1
+        assert len(list((shadow_env / "failed").iterdir())) == 1
+
+    def test_report_keeps_latest_result_per_episode(self, shadow_env):
+        for day, iou_ads in (("2026-12-01", []), ("2026-12-02", [{"start": 10.0, "end": 70.0}])):
+            d = shadow_env / "results" / day
+            d.mkdir(parents=True)
+            r = _result([{"start": 10.0, "end": 70.0}], iou_ads)
+            r["replayed_at"] = f"{day}T00:00:00+00:00"
+            (d / "same.json").write_text(json.dumps(r))
+        (result,) = llm_shadow.load_results()
+        assert result["replayed_at"].startswith("2026-12-02")
+
+    def test_old_processed_transcripts_are_pruned(self, shadow_env):
+        import os
+        import time as _time
+
+        processed = shadow_env / "processed"
+        processed.mkdir(parents=True)
+        old, fresh = processed / "old.json", processed / "fresh.json"
+        old.write_text("{}")
+        fresh.write_text("{}")
+        stale = _time.time() - 40 * 86400
+        os.utime(old, (stale, stale))
+        llm_shadow.replay(FakeClient())
+        assert not old.exists() and fresh.exists()

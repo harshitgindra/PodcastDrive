@@ -39,6 +39,8 @@ import urllib.request
 from typing import Any
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+# A reasoning model cut off by max_tokens leaves the block unclosed: all of it is reasoning.
+_UNCLOSED_THINK_RE = re.compile(r"<think>.*\Z", re.DOTALL | re.IGNORECASE)
 _FENCE_RE = re.compile(r"^```[a-zA-Z0-9_-]*\s*\n?(.*?)\n?```$", re.DOTALL)
 _CLOSERS = {"[": "]", "{": "}"}
 
@@ -54,7 +56,7 @@ def _flatten(content: list[dict] | str) -> str:
 
 
 def _clean(text: str) -> str:
-    text = _THINK_RE.sub("", text).strip()
+    text = _UNCLOSED_THINK_RE.sub("", _THINK_RE.sub("", text)).strip()
     fenced = _FENCE_RE.match(text)
     if fenced:
         text = fenced.group(1).strip()
@@ -62,16 +64,25 @@ def _clean(text: str) -> str:
 
 
 def _json_parses(full_text: str, opener: str) -> bool:
-    """Can a JSON value opened by *opener* be extracted from *full_text*?"""
+    """Can a JSON value opened by *opener* be extracted from *full_text*?
+
+    Mirrors production's ``_parse_ad_response``: anchor on the last closer and
+    walk candidate openers backwards, so prose before the JSON is tolerated
+    exactly as the real parser tolerates it.
+    """
     closer = _CLOSERS[opener]
-    start, end = full_text.find(opener), full_text.rfind(closer)
-    if start == -1 or end < start:
-        return False
-    try:
-        json.loads(full_text[start : end + 1])
-    except json.JSONDecodeError:
-        return False
-    return True
+    end = full_text.rfind(closer)
+    search_end = end
+    while end != -1 and search_end >= 0:
+        start = full_text.rfind(opener, 0, search_end)
+        if start == -1:
+            break
+        try:
+            json.loads(full_text[start : end + 1])
+            return True
+        except json.JSONDecodeError:
+            search_end = start
+    return False
 
 
 class LMStudioClient:
@@ -114,7 +125,8 @@ class LMStudioClient:
             listing = self._request("/models", timeout=10)
         except LMStudioError as exc:
             return False, str(exc)
-        ids = [m.get("id") for m in listing.get("data", []) if isinstance(m, dict)]
+        data = listing.get("data") if isinstance(listing, dict) else None
+        ids = [m.get("id") for m in data if isinstance(m, dict)] if isinstance(data, list) else []
         if self.model not in ids:
             return False, f"model {self.model!r} not available on {self.base_url} (have: {', '.join(map(str, ids))})"
         return True, f"{self.model} available on {self.base_url}"

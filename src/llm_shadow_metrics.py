@@ -114,6 +114,17 @@ def _pct(part: float, whole: float) -> float:
     return 100.0 * part / whole if whole else 0.0
 
 
+def _pct_of_reference(part: float, reference: float) -> float:
+    """Like :func:`_pct`, but any *part* against a zero reference is 100%, not 0%.
+
+    Cutting 5 minutes from an episode where Bedrock cut nothing must fail the
+    "extra time" gate rather than divide its way to a pass.
+    """
+    if reference:
+        return 100.0 * part / reference
+    return 100.0 if part > 0 else 0.0
+
+
 def _quantile(values: list[float], q: float) -> float | None:
     if not values:
         return None
@@ -134,7 +145,10 @@ def build_report(results: list[dict]) -> dict[str, Any]:
     bedrock_secs = sum(c["bedrock_secs"] for c in comps)
     missed = sum(c["missed_secs"] for c in comps)
     extra = sum(c["extra_secs"] for c in comps)
-    with_ads = [c["iou"] for c in comps if c["bedrock_secs"] or c["local_secs"]]
+    # Episodes where neither side found anything agree trivially; counting them
+    # would let a model that finds nothing look like it agrees most of the time.
+    comps_with_ads = [c for c in comps if c["bedrock_secs"] or c["local_secs"]]
+    with_ads = [c["iou"] for c in comps_with_ads]
     calls = sum(s.get("calls", 0) for s in stats)
     json_failures = sum(s.get("json_failures", 0) for s in stats)
     local_errors = sum(1 for r in results if r["local"].get("error"))
@@ -152,14 +166,15 @@ def build_report(results: list[dict]) -> dict[str, Any]:
         "json_failures": json_failures,
         "json_failure_rate_pct": _pct(json_failures, calls),
         "verdicts": verdicts,
-        "agreement_pct": _pct(verdicts["agree"], len(comps)),
+        "episodes_with_ads": len(comps_with_ads),
+        "agreement_pct": _pct(sum(1 for c in comps_with_ads if c["verdict"] == "agree"), len(comps_with_ads)),
         "mean_iou_with_ads": statistics.fmean(with_ads) if with_ads else None,
         "bedrock_ad_secs": bedrock_secs,
         "local_ad_secs": sum(c["local_secs"] for c in comps),
         "missed_secs": missed,
         "extra_secs": extra,
-        "missed_pct": _pct(missed, bedrock_secs),
-        "extra_pct": _pct(extra, bedrock_secs),
+        "missed_pct": _pct_of_reference(missed, bedrock_secs),
+        "extra_pct": _pct_of_reference(extra, bedrock_secs),
         "segment_recall_pct": _pct(sum(c["segments_found"] for c in comps), sum(c["bedrock_segments"] for c in comps)),
         "segment_precision_pct": _pct(
             sum(c["segments_supported"] for c in comps), sum(c["local_segments"] for c in comps)
@@ -185,7 +200,7 @@ def build_report(results: list[dict]) -> dict[str, Any]:
             report["json_failure_rate_pct"] <= MAX_JSON_FAILURE_RATE_PCT,
         ),
         (
-            "Episodes agreeing %",
+            "Episodes with ads agreeing %",
             report["agreement_pct"],
             f">= {MIN_AGREEMENT_PCT}",
             report["agreement_pct"] >= MIN_AGREEMENT_PCT,

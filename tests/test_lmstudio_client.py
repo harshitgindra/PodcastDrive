@@ -239,3 +239,26 @@ class TestPreflight:
         ok, detail = client.preflight()
         assert ok is False
         assert "LMSTUDIO_MODEL" in detail
+
+
+class TestReviewFixes:
+    def test_preflight_never_raises_on_odd_payload(self):
+        fake = _FakeUrlopen(["not", "a", "dict"])
+        client = LMStudioClient("http://h:1234/v1", "m")
+        with patch("lmstudio_client.urllib.request.urlopen", fake):
+            ok, detail = client.preflight()
+        assert ok is False
+
+    def test_json_check_matches_production_backward_search(self):
+        fake = _FakeUrlopen(_chat_reply('Here are the ads:\n[{"start": 1, "end": 2}]'))
+        client = LMStudioClient("http://h:1234/v1", "m")
+        with patch("lmstudio_client.urllib.request.urlopen", fake):
+            _detect_call(client)
+        assert client.calls[0]["json_ok"] is True
+
+    def test_unclosed_reasoning_block_is_not_returned_as_text(self):
+        fake = _FakeUrlopen(_chat_reply("<think>\nstill thinking when max_tokens hit"))
+        client = LMStudioClient("http://h:1234/v1", "m")
+        with patch("lmstudio_client.urllib.request.urlopen", fake):
+            resp = client.converse(modelId="x", messages=[{"role": "user", "content": [{"text": "hi"}]}])
+        assert resp["output"]["message"]["content"][0]["text"] == ""

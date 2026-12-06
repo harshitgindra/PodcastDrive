@@ -50,6 +50,7 @@ logger = logging.getLogger("llm_shadow")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _SNIPPET_CHARS = 400
+PROCESSED_RETENTION_DAYS = 30
 
 
 def shadow_dir() -> Path:
@@ -196,6 +197,15 @@ def _replay_one(record: dict, client) -> dict:
         error = f"{type(exc).__name__}: {exc}"
     detect_secs = round(time.monotonic() - started, 3)
     calls = [{**c, "stage": "detect"} for c in client.reset_calls()]
+    # detect_ads swallows narrow/verify failures and falls back, so a clean
+    # return can still hide failed calls.  Scoring that as the model's answer
+    # would blame (or credit) the model for a timeout.
+    failed = [c for c in calls if not c.get("ok")]
+    if error is None and failed:
+        healthy, detail = client.preflight()
+        if not healthy:
+            raise _ServerGone(detail)
+        error = f"{len(failed)} LM Studio call(s) failed: {failed[0].get('error') or 'unknown error'}"
 
     bedrock_summary = _load_bedrock_summary(record)
     local_summary, summary_secs = "", None
@@ -256,12 +266,34 @@ def _pending_files(root: Path) -> list[Path]:
     return sorted((p for p in pending.glob("*.json") if not p.name.startswith(".")), key=lambda p: p.stat().st_mtime)
 
 
+def _prune_processed(root: Path, days: int = PROCESSED_RETENTION_DAYS) -> int:
+    """Delete replayed captures (full transcripts) older than ``days``; results are kept."""
+    processed = root / "processed"
+    if not processed.is_dir():
+        return 0
+    cutoff = time.time() - days * 86400
+    removed = 0
+    for path in processed.glob("*.json"):
+        with contextlib.suppress(OSError):
+            if path.stat().st_mtime < cutoff:
+                path.unlink()
+                removed += 1
+    return removed
+
+
+def _quarantine(root: Path, path: Path) -> None:
+    (root / "failed").mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.replace(path, root / "failed" / path.name)
+
+
 def replay(client=None) -> dict[str, Any]:
     """Replay pending captures through LM Studio.  Never raises for LM Studio problems."""
     root = shadow_dir()
     client = client or make_client()
     summary: dict[str, Any] = {"processed": 0, "errors": 0, "skipped_reason": None}
 
+    _prune_processed(root)
     files = _pending_files(root)
     if not files:
         summary["skipped_reason"] = "nothing pending"
@@ -285,10 +317,11 @@ def replay(client=None) -> dict[str, Any]:
             try:
                 record = json.loads(path.read_text(encoding="utf-8"))
                 record["transcript"], record["bedrock"]["ads"]  # noqa: B018 - validate shape early
+            except FileNotFoundError:
+                continue  # consumed by someone else since listing
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 logger.warning("[LLMShadow] Unreadable capture %s (%s) — moved to failed/", path.name, exc)
-                (root / "failed").mkdir(parents=True, exist_ok=True)
-                os.replace(path, root / "failed" / path.name)
+                _quarantine(root, path)
                 summary["errors"] += 1
                 continue
             try:
@@ -297,6 +330,13 @@ def replay(client=None) -> dict[str, Any]:
                 logger.warning("[LLMShadow] LM Studio went away (%s) — stopping; captures stay pending", exc)
                 summary["skipped_reason"] = str(exc)
                 break
+            except Exception as exc:  # noqa: BLE001 - one bad episode must not stop the rest
+                logger.warning(
+                    "[LLMShadow] Replay crashed on %s (%s) — moved to failed/", path.name, exc, exc_info=True
+                )
+                _quarantine(root, path)
+                summary["errors"] += 1
+                continue
             day = result["replayed_at"][:10]
             _write_json_atomic(root / "results" / day / path.name, result)
             (root / "processed").mkdir(parents=True, exist_ok=True)
@@ -330,14 +370,18 @@ def load_results(days: int | None = None) -> list[dict]:
     if not root.is_dir():
         return []
     cutoff = (_now() - timedelta(days=days)).date().isoformat() if days else ""
-    results = []
+    latest: dict[str, dict] = {}  # an episode replayed twice (e.g. re-queued) counts once: newest wins
     for day_dir in sorted(p for p in root.iterdir() if p.is_dir() and p.name >= cutoff):
         for path in sorted(day_dir.glob("*.json")):
             try:
-                results.append(json.loads(path.read_text(encoding="utf-8")))
+                result = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError) as exc:
                 logger.warning("[LLMShadow] Skipping unreadable result %s: %s", path, exc)
-    return results
+                continue
+            prev = latest.get(path.name)
+            if prev is None or str(result.get("replayed_at", "")) >= str(prev.get("replayed_at", "")):
+                latest[path.name] = result
+    return list(latest.values())
 
 
 def report(days: int | None = None) -> Path:
