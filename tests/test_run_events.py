@@ -9,6 +9,16 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fake_secrets import (
+    AWS_KEY_ID,
+    AWS_KEY_ID_ALT,
+    AWS_SECRET_KEY,
+    AWS_TEMP_KEY_ID,
+    NOTION_LEGACY_TOKEN,
+    NOTION_TOKEN,
+    TELEGRAM_BOT_TOKEN,
+    TELEGRAM_TOKEN_SECRET,
+)
 
 import run_events
 
@@ -136,19 +146,19 @@ def test_concurrent_writers_never_interleave_lines(run_dir):
     "raw, leaked",
     [
         (
-            "https://s3.us-west-2.amazonaws.com/b/t.json?X-Amz-Algorithm=AWS4&X-Amz-Credential=AKIAABCDEFGHIJKLMNOP%2F&X-Amz-Signature=deadbeef",
-            ["X-Amz-Signature", "deadbeef", "AKIAABCDEFGHIJKLMNOP"],
+            f"https://s3.us-west-2.amazonaws.com/b/t.json?X-Amz-Algorithm=AWS4&X-Amz-Credential={AWS_KEY_ID_ALT}%2F&X-Amz-Signature=deadbeef",
+            ["X-Amz-Signature", "deadbeef", AWS_KEY_ID_ALT],
         ),
-        ("key AKIAIOSFODNN7EXAMPLE used", ["AKIAIOSFODNN7EXAMPLE"]),
-        ("temp ASIAIOSFODNN7EXAMPLE", ["ASIAIOSFODNN7EXAMPLE"]),
-        ("AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", ["wJalrXUtnFEMI"]),
+        (f"key {AWS_KEY_ID} used", [AWS_KEY_ID]),
+        (f"temp {AWS_TEMP_KEY_ID}", [AWS_TEMP_KEY_ID]),
+        (f"AWS_SECRET_ACCESS_KEY={AWS_SECRET_KEY}", ["wJalrXUtnFEMI"]),
         ("aws_session_token = IQoJb3JpZ2luX2VjEXAMPLE", ["IQoJb3JpZ2luX2VjEXAMPLE"]),
-        ("NOTION_API_KEY=ntn_abcdefghijklmnopqrstuvwxyz0123", ["ntn_abcdefghijklmnopqrstuvwxyz0123"]),
-        ("token secret_abcdefghijklmnopqrstuvwxyz0123456789", ["secret_abcdefghijklmnopqrstuvwxyz0123456789"]),
+        (f"NOTION_API_KEY={NOTION_TOKEN}", [NOTION_TOKEN]),
+        (f"token {NOTION_LEGACY_TOKEN}", [NOTION_LEGACY_TOKEN]),
         ("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig", ["eyJhbGciOiJIUzI1NiJ9"]),
         ("Cookie: SAPISID=abc123def456; LOGIN_INFO=AFmmF2swRQIh", ["abc123def456", "AFmmF2swRQIh"]),
         (".youtube.com\tTRUE\t/\tTRUE\t1830000000\t__Secure-3PSID\tg.a000kwj", ["g.a000kwj"]),
-        ("bot 1234567890:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ sent", ["AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ"]),
+        (f"bot {TELEGRAM_BOT_TOKEN} sent", [TELEGRAM_TOKEN_SECRET]),
     ],
 )
 def test_redact_text_removes_secrets(raw, leaked):

@@ -23,6 +23,11 @@ for _path in (_ROOT / "src", _ROOT / "eval"):
     if _entry not in sys.path:
         sys.path.insert(0, _entry)
 
+# tests/ itself, appended so it never shadows a src package of the same name:
+# shared test-only helpers such as fake_secrets live there.
+if str(_ROOT / "tests") not in sys.path:
+    sys.path.append(str(_ROOT / "tests"))
+
 # ---------------------------------------------------------------------------
 # Ensure boto3/botocore never tries to resolve a real AWS profile during tests.
 # An empty AWS_PROFILE (common in developer shells) causes botocore to raise

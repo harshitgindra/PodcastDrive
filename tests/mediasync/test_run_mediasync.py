@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from fake_secrets import AWS_KEY_ID_PODCASTS
 
 from mediasync.cli import _mark_summary_sent, _notify
 from mediasync.config import Config, Profile
@@ -122,7 +123,7 @@ class TestRunnerRecordsTheRun:
 
     def test_upload_uses_config_env_credentials_and_mediasync_never_sees_them(self, project, tmp_path):
         (project.root / "config.env").write_text(
-            "AWS_ACCESS_KEY_ID=AKIAPCASTSEXAMPLE000\n"
+            f"AWS_ACCESS_KEY_ID={AWS_KEY_ID_PODCASTS}\n"
             "AWS_SECRET_ACCESS_KEY=pcasts-secret\n"
             "RUN_LOGS_BUCKET=shared-logs\n"
             "RUN_LOGS_HOST=named-host\n"
@@ -140,13 +141,13 @@ class TestRunnerRecordsTheRun:
 
         assert proc.returncode == 0, proc.stderr
         pushed = dict(line.split("=", 1) for line in push_env.read_text().splitlines() if "=" in line)
-        assert pushed["AWS_ACCESS_KEY_ID"] == "AKIAPCASTSEXAMPLE000"
+        assert pushed["AWS_ACCESS_KEY_ID"] == AWS_KEY_ID_PODCASTS
         assert pushed["RUN_LOGS_BUCKET"] == "shared-logs"
         assert "AWS_SESSION_TOKEN" not in pushed, "a session token would be paired with the wrong keys"
         assert "AWS_PROFILE" not in pushed
         assert pushed["AWS_SHARED_CREDENTIALS_FILE"] == "/dev/null"
         seen = ms_env.read_text()
-        assert "AKIAPCASTSEXAMPLE000" not in seen and "pcasts-secret" not in seen
+        assert AWS_KEY_ID_PODCASTS not in seen and "pcasts-secret" not in seen
         (meta,) = (project.root / ".podcastdrive" / "logs" / "runs").rglob("run_meta.json")
         assert json.loads(meta.read_text())["host"] == "named-host", "S3 folder must match run.sh's host name"
 

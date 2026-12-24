@@ -8,6 +8,7 @@ from pathlib import Path
 
 import boto3
 import pytest
+from fake_secrets import AWS_KEY_ID, AWS_SECRET_KEY, AWS_TEMP_KEY_ID, NOTION_TOKEN, TELEGRAM_BOT_TOKEN
 from moto import mock_aws
 
 import run_events
@@ -133,30 +134,30 @@ class TestPush:
 
 class TestNothingSensitiveIsUploaded:
     SECRETS = [
-        "AKIAIOSFODNN7EXAMPLE",
-        "ASIAIOSFODNN7EXAMPLE",
-        "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        AWS_KEY_ID,
+        AWS_TEMP_KEY_ID,
+        AWS_SECRET_KEY,
         "X-Amz-Signature=deadbeefcafe",
-        "ntn_abcdefghijklmnopqrstuvwxyz0123",
+        NOTION_TOKEN,
         "g.a000kwjSECRETCOOKIE",
         "SAPISIDVALUE123",
-        "1234567890:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ",
+        TELEGRAM_BOT_TOKEN,
     ]
 
     def test_seeded_run_folder_leaks_nothing(self, tmp_path, store, s3):
         run_dir = _finished_run(tmp_path, WHEN)
         (run_dir / "run.log").write_text(
-            "INFO using AKIAIOSFODNN7EXAMPLE and temp ASIAIOSFODNN7EXAMPLE\n"
-            "DEBUG AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n"
-            "INFO GET https://b.s3.amazonaws.com/t.json?X-Amz-Credential=AKIAIOSFODNN7EXAMPLE&X-Amz-Signature=deadbeefcafe\n"
-            "INFO NOTION_API_KEY=ntn_abcdefghijklmnopqrstuvwxyz0123\n"
+            f"INFO using {AWS_KEY_ID} and temp {AWS_TEMP_KEY_ID}\n"
+            f"DEBUG AWS_SECRET_ACCESS_KEY={AWS_SECRET_KEY}\n"
+            f"INFO GET https://b.s3.amazonaws.com/t.json?X-Amz-Credential={AWS_KEY_ID}&X-Amz-Signature=deadbeefcafe\n"
+            f"INFO NOTION_API_KEY={NOTION_TOKEN}\n"
             ".youtube.com\tTRUE\t/\tTRUE\t1830000000\t__Secure-3PSID\tg.a000kwjSECRETCOOKIE\n"
             "Cookie: SAPISID=SAPISIDVALUE123; foo=bar\n"
-            "telegram 1234567890:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ\n"
+            f"telegram {TELEGRAM_BOT_TOKEN}\n"
         )
         (run_dir / "cookies.txt").write_text("# Netscape HTTP Cookie File\n")
-        (run_dir / "config.env").write_text("AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n")
-        (run_dir / "mediasync.env").write_text("MEDIASYNC_NOTION_TOKEN=ntn_abcdefghijklmnopqrstuvwxyz0123\n")
+        (run_dir / "config.env").write_text(f"AWS_SECRET_ACCESS_KEY={AWS_SECRET_KEY}\n")
+        (run_dir / "mediasync.env").write_text(f"MEDIASYNC_NOTION_TOKEN={NOTION_TOKEN}\n")
         (run_dir / "episode.mp3").write_bytes(b"ID3\x04\x00" + b"\x00" * 2000)
         (run_dir / "clip.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 2000)
         (run_dir / "sneaky.log").write_bytes(b"ID3\x04\x00 audio renamed to .log" + b"\x00" * 100)
