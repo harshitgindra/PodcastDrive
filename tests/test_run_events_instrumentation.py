@@ -241,10 +241,42 @@ class TestPodcastEpisodeOutcome:
 
         podcast_sync._record_episode("cold-call", "ep9", "megaphone", work)
         (probe,) = events(run_dir, "probe")
-        assert (probe["podcast"], probe["episode"], probe["cdn"]) == ("cold-call", "ep9", "megaphone")
+        assert (probe["feed"], probe["episode"], probe["cdn"]) == ("cold-call", "ep9", "megaphone")
         (ep,) = events(run_dir, "episode")
         assert ep["source"] == "rss"
         assert ep["outcome"] == "failed" and ep["error_code"] == "ConnectionResetError"
         assert "reset by peer" in ep["error"]
-        assert ep["podcast"] == "cold-call" and ep["cdn"] == "megaphone"
+        assert ep["feed"] == "cold-call" and ep["cdn"] == "megaphone"
         assert "duration_secs" in ep
+
+
+class TestPodcastOutcome:
+    def test_successful_source_records_counters_and_tags_nested_events(self, run_dir, monkeypatch):
+        import orchestrator
+
+        monkeypatch.setattr(orchestrator, "append_notify_entry", lambda entry: None)
+
+        def pipeline():
+            run_events.emit("probe")
+            return {"slug": "cold-call", "new_episodes": 2, "failed": 1, "splice_failed": 0, "bot_detected": False}
+
+        orchestrator.run_one(name="Cold Call", identifier_key="slug", pipeline=pipeline)
+        (probe,) = events(run_dir, "probe")
+        assert probe["podcast"] == "Cold Call"
+        (pod,) = events(run_dir, "podcast")
+        assert pod["podcast"] == "Cold Call"
+        assert pod["ok"] is False
+        assert pod["new_episodes"] == 2 and pod["failed"] == 1
+        assert "duration_secs" in pod
+
+    def test_crashed_source_records_the_error(self, run_dir, monkeypatch):
+        import orchestrator
+
+        monkeypatch.setattr(orchestrator, "append_notify_entry", lambda entry: None)
+
+        def pipeline():
+            raise RuntimeError("feed 500")
+
+        orchestrator.run_one(name="X", identifier_key="slug", pipeline=pipeline)
+        (pod,) = events(run_dir, "podcast")
+        assert pod["ok"] is False and pod["error_code"] == "RuntimeError" and "feed 500" in pod["error"]

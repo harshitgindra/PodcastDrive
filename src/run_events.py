@@ -168,16 +168,27 @@ def _scope_tags() -> dict[str, Any]:
     return merged
 
 
-@contextlib.contextmanager
-def scope(**tags: Any) -> Iterator[None]:
+def push_scope(**tags: Any) -> None:
+    """Non-nesting form of :func:`scope` for long loop bodies; pair with :func:`pop_scope` in ``finally``."""
     stack = getattr(_local, "scopes", None)
     if stack is None:
         stack = _local.scopes = []
     stack.append(tags)
+
+
+def pop_scope() -> None:
+    stack = getattr(_local, "scopes", None)
+    if stack:
+        stack.pop()
+
+
+@contextlib.contextmanager
+def scope(**tags: Any) -> Iterator[None]:
+    push_scope(**tags)
     try:
         yield
     finally:
-        stack.pop()
+        pop_scope()
 
 
 @contextlib.contextmanager

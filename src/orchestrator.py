@@ -22,9 +22,11 @@ import functools
 import json
 import logging
 import sys
+import time
 from collections.abc import Callable
 from typing import Any
 
+import run_events
 import settings
 
 logger = logging.getLogger(__name__)
@@ -151,9 +153,19 @@ def run_one(
     if writable:
         _set_status(provider, podcast, "Running")
 
+    started = time.monotonic()
     try:
-        result = pipeline()
+        with run_events.scope(podcast=name):
+            result = pipeline()
     except Exception as exc:  # noqa: BLE001 - one bad source must not kill the run
+        run_events.emit(
+            "podcast",
+            podcast=name,
+            ok=False,
+            error_code=type(exc).__name__,
+            error=str(exc)[:300],
+            duration_secs=round(time.monotonic() - started, 3),
+        )
         if writable:
             _set_status(provider, podcast, "Failed")
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -205,11 +217,20 @@ def run_one(
     # runs. Keep those visible in status and notifications, but only a new
     # splice failure makes this invocation a partial failure. Results without
     # the split counter retain their existing fail-closed behavior.
-    return result, not (
+    ok = not (
         result.get("failed", 0)
         or result.get("splice_failed_this_run", result.get("splice_failed", 0))
         or result.get("bot_detected", False)
     )
+    run_events.emit(
+        "podcast",
+        podcast=name,
+        feed=result.get(identifier_key),
+        ok=ok,
+        duration_secs=round(time.monotonic() - started, 3),
+        **{k: v for k, v in result.items() if isinstance(v, (bool, int, float)) and k not in {"ok", "podcast"}},
+    )
+    return result, ok
 
 
 # ---------------------------------------------------------------------------

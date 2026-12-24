@@ -1660,3 +1660,68 @@ class TestForbiddenMediaAccounting:
         result, _ = self._run(MediaForbiddenError("403"))
 
         assert orchestrator.success_status(result) == "Error: Media Forbidden (403)"
+
+
+class TestEpisodeRunEvents:
+    """Each candidate video leaves one ``episode`` run event saying what happened to it."""
+
+    def _run(self, tmp_path, *, meta_effect, download_effect=None, videos=None):
+        import json
+
+        import run_events
+
+        run_dir = run_events.start_run(tmp_path, kind="sync", mode="sync")
+        good_meta = {"upload_date": _RECENT_DATE, "description": "", "duration": 300, "title": "T"}
+        with (
+            patch.dict(os.environ, {**BASE_ENV, "RUN_DIR": str(run_dir), "REMOVE_ADS": "false"}, clear=True),
+            patch("sync.S3Manager") as mock_s3_cls,
+            patch("sync.extract_playlist", return_value=(_make_playlist_meta(), videos or [_make_video("vid001")])),
+            patch("sync.extract_video_metadata", side_effect=meta_effect or (lambda url: good_meta)),
+            patch("sync.download_and_convert", side_effect=download_effect or (lambda u, v, t: f"/tmp/PLtest/{v}.mp3")),
+            patch("sync.validate_audio_file", return_value=(True, "")),
+            patch("sync.build_episode_metadata", return_value=[]),
+            patch("sync.generate_rss", return_value="<rss/>"),
+            patch("sync.shutil.rmtree"),
+            patch("os.makedirs"),
+            patch("os.remove"),
+        ):
+            mock_s3_cls.return_value = _make_s3_manager()
+            process_playlist("https://youtube.com/playlist?list=PLtest")
+        lines = (run_dir / "events.jsonl").read_text().splitlines()
+        return [e for e in map(json.loads, lines) if e["type"] == "episode"]
+
+    def test_uploaded(self, tmp_path):
+        (ep,) = self._run(tmp_path, meta_effect=None)
+        assert ep["outcome"] == "uploaded"
+        assert ep["source"] == "youtube" and ep["cdn"] == "youtube"
+        assert ep["episode"] == "vid001" and ep["feed"] == "PLtest"
+        assert ep["error_code"] is None
+
+    def test_forbidden(self, tmp_path):
+        def forbidden(u, v, t):
+            raise MediaForbiddenError("403")
+
+        (ep,) = self._run(tmp_path, meta_effect=None, download_effect=forbidden)
+        assert (ep["outcome"], ep["error_code"]) == ("failed", "MEDIA_FORBIDDEN")
+
+    def test_unavailable_and_extraction_failed(self, tmp_path):
+        effects = iter([None, ExtractionError("format missing")])
+
+        def meta(url):
+            item = next(effects)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        eps = self._run(tmp_path, meta_effect=meta, videos=[_make_video("vid001"), _make_video("vid002")])
+        assert [(e["outcome"], e["error_code"]) for e in eps] == [
+            ("skipped", "UNAVAILABLE"),
+            ("failed", "EXTRACTION_FAILED"),
+        ]
+
+    def test_bot_detection_records_the_episode_it_stopped_on(self, tmp_path):
+        def bot(url):
+            raise BotDetectedError("sign in to confirm")
+
+        (ep,) = self._run(tmp_path, meta_effect=bot, videos=[_make_video("vid001"), _make_video("vid002")])
+        assert (ep["outcome"], ep["error_code"]) == ("failed", "BOT_DETECTED")

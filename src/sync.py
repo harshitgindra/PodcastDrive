@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TypedDict
 
 import ad_remover
+import run_events
 import settings
 from ad_remover import FFMPEG_CRASHED, REMOVE_ADS_ERROR_CODES, remove_ads, validate_audio_file
 from downloader import MediaForbiddenError, download_and_convert
@@ -232,6 +233,9 @@ def process_playlist(
                 video.video_id,
             )
 
+            ep_outcome: dict = {"outcome": "failed", "error_code": "UNKNOWN"}
+            ep_started = time.monotonic()
+            run_events.push_scope(feed=playlist_id, episode=video.video_id, cdn="youtube")
             try:
                 # Extract full metadata
                 logger.info("[Step 4] Extracting metadata for %s", video.video_id)
@@ -239,6 +243,7 @@ def process_playlist(
 
                 if meta is None:
                     skipped_unavailable += 1
+                    ep_outcome = {"outcome": "skipped", "error_code": "UNAVAILABLE"}
                     logger.info(
                         "[Step 4] Skipping %s — video unavailable (deleted/private/region-blocked)",
                         video.video_id,
@@ -259,6 +264,7 @@ def process_playlist(
                     meta_live_status = meta.get("live_status")
                     if meta_live_status in _SKIP_STATUSES:
                         skipped_upcoming += 1
+                        ep_outcome = {"outcome": "skipped", "error_code": "UPCOMING"}
                         logger.info(
                             "[Step 4] Skipping %s — not yet available (live_status=%r)",
                             video.video_id,
@@ -270,6 +276,7 @@ def process_playlist(
                     pub_date = parse_upload_date(video.upload_date)
                     if pub_date < cutoff:
                         skipped_old += 1
+                        ep_outcome = {"outcome": "skipped", "error_code": "TOO_OLD"}
                         logger.info(
                             "[Step 4] Skipping %s — published %s, older than %d days",
                             video.video_id,
@@ -285,11 +292,13 @@ def process_playlist(
                         video.title,
                     )
                     new_count += 1
+                    ep_outcome = {"outcome": "dry_run", "error_code": None}
                     continue
 
                 crash_reason = ad_remover.ffmpeg_crash_reason()
                 if crash_reason:
                     failed_count += 1
+                    ep_outcome = {"outcome": "held", "error_code": FFMPEG_CRASHED}
                     logger.error(
                         "[Step 4] Holding %s unpublished — %s: %s", video.video_id, FFMPEG_CRASHED, crash_reason
                     )
@@ -334,6 +343,7 @@ def process_playlist(
                     # Host fault, not an episode fault: keep the episode out of
                     # S3 (or keep its current object) so a healthy run retries it.
                     failed_count += 1
+                    ep_outcome = {"outcome": "held", "error_code": FFMPEG_CRASHED}
                     logger.error("[Step 4] Holding %s unpublished — ffmpeg crashed during splice", video.video_id)
                     if os.path.exists(original_mp3):
                         os.remove(original_mp3)
@@ -356,6 +366,7 @@ def process_playlist(
                 repair_failed = ad_removal_failed or (bool(ad_segments) and mp3_path == original_mp3)
                 if is_recent_repair and repair_failed:
                     repairs_failed += 1
+                    ep_outcome = {"outcome": "repair_failed", "error_code": "REPAIR_FAILED"}
                     video_manifest = manifest.setdefault(video.video_id, {})
                     video_manifest["repair_last_attempt_at"] = datetime.now(UTC).isoformat()
                     video_manifest["repair_last_attempt_result"] = episode_summary or "ad removal/splice failed"
@@ -428,6 +439,13 @@ def process_playlist(
                 if ad_removal_failed:
                     ad_removal_failed_count += 1
                 new_count += 1
+                ep_outcome = {
+                    "outcome": "uploaded",
+                    "error_code": episode_summary.split(":", 1)[0] if ad_removal_failed else None,
+                    "ads_removed": ads_were_removed,
+                    "ad_removal_failed": ad_removal_failed,
+                    "file_size": file_size,
+                }
 
                 logger.info("[Step 4] Done %s (%d downloaded so far)", video.video_id, new_count)
 
@@ -441,6 +459,7 @@ def process_playlist(
                 # mint, and no fallback player client could serve the audio.
                 failed_count += 1
                 forbidden_count += 1
+                ep_outcome = {"outcome": "failed", "error_code": "MEDIA_FORBIDDEN", "error": str(exc)[:300]}
                 logger.error(
                     "[Step 4] MEDIA FORBIDDEN (403) %s: %s. "
                     "The video exists; YouTube refused every available media URL. "
@@ -451,6 +470,7 @@ def process_playlist(
 
             except ExtractionError as exc:
                 failed_count += 1
+                ep_outcome = {"outcome": "failed", "error_code": "EXTRACTION_FAILED", "error": str(exc)[:300]}
                 logger.error(
                     "[Step 4] EXTRACTION FAILED %s: %s. "
                     "This is an extraction fault, not a missing video — it will be retried next run.",
@@ -460,6 +480,7 @@ def process_playlist(
 
             except BotDetectedError as bde:
                 bot_detected = True
+                ep_outcome = {"outcome": "failed", "error_code": "BOT_DETECTED", "error": str(bde)[:300]}
                 logger.error(
                     "[Step 4] BOT DETECTION: YouTube is blocking requests. "
                     "All remaining candidates will be skipped. Error: %s",
@@ -469,7 +490,14 @@ def process_playlist(
 
             except Exception as exc:
                 failed_count += 1
+                ep_outcome = {"outcome": "failed", "error_code": type(exc).__name__, "error": str(exc)[:300]}
                 logger.error("[Step 4] FAILED %s: %s", video.video_id, exc, exc_info=True)
+
+            finally:
+                run_events.emit(
+                    "episode", source="youtube", duration_secs=round(time.monotonic() - ep_started, 3), **ep_outcome
+                )
+                run_events.pop_scope()
 
         logger.info(
             "[Step 4] Download phase complete: %d new, %d skipped (old), %d unavailable, %d failed",

@@ -145,7 +145,7 @@ def _episode_outcome(result: dict) -> dict:
 def _record_episode(slug: str, ep_id: str, cdn: str, work) -> dict:
     """Run *work* with the episode's tags on every nested run event, then emit its ``episode`` outcome."""
     started = time.monotonic()
-    with run_events.scope(podcast=slug, episode=ep_id, cdn=cdn):
+    with run_events.scope(feed=slug, episode=ep_id, cdn=cdn):
         result = work()
         run_events.emit(
             "episode", source="rss", duration_secs=round(time.monotonic() - started, 3), **_episode_outcome(result)
