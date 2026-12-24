@@ -30,6 +30,7 @@ import uuid
 
 import certifi
 
+import run_events
 import settings
 from ad_remover._cache import _save_transcript_cache, _save_transcript_text
 from ad_remover._cachekeys import _safe_namespace
@@ -366,21 +367,50 @@ def transcribe_audio(mp3_path: str, video_id: str, cache_namespace: str = "") ->
                     len(cached),
                 )
             else:
+                run_events.trace_set("transcript_source", "cache")
                 return cached
 
-    def _run(local_path: str, clip_id: str, label_suffix: str = "") -> list[dict]:
-        return _run_transcribe_job(
-            s3_client,
-            transcribe_client,
-            bucket=bucket,
-            local_path=local_path,
-            clip_id=clip_id,
-            namespace=cache_namespace,
-            language_code=language_code,
-            poll_interval=poll_interval,
-            max_wait=max_wait,
-            label_suffix=label_suffix,
+    def _run(
+        local_path: str, clip_id: str, label_suffix: str = "", *, window: tuple[int, float] | None = None
+    ) -> list[dict]:
+        fields: dict = {"clip": clip_id}
+        if window is not None:
+            fields["window"], fields["audio_secs"] = window
+        elif run_events.active():
+            probed = _pkg()._get_audio_duration(local_path)
+            if probed > 0:
+                fields["audio_secs"] = round(probed, 3)
+        started = time.monotonic()
+        try:
+            segments = _run_transcribe_job(
+                s3_client,
+                transcribe_client,
+                bucket=bucket,
+                local_path=local_path,
+                clip_id=clip_id,
+                namespace=cache_namespace,
+                language_code=language_code,
+                poll_interval=poll_interval,
+                max_wait=max_wait,
+                label_suffix=label_suffix,
+            )
+        except Exception as exc:
+            run_events.emit(
+                "transcribe_call",
+                **fields,
+                ok=False,
+                error=f"{type(exc).__name__}: {exc}"[:300],
+                wall_secs=round(time.monotonic() - started, 3),
+            )
+            raise
+        run_events.emit(
+            "transcribe_call",
+            **fields,
+            ok=True,
+            segments=len(segments),
+            wall_secs=round(time.monotonic() - started, 3),
         )
+        return segments
 
     def _cache(segments: list[dict]) -> None:
         if use_cache:
@@ -407,7 +437,12 @@ def transcribe_audio(mp3_path: str, video_id: str, cache_namespace: str = "") ->
                         w_start,
                         w_end,
                     )
-                    w_segs = _run(w_tmp_path, f"{video_id}-w{w_idx}", label_suffix=f"[window-{w_idx}]")
+                    w_segs = _run(
+                        w_tmp_path,
+                        f"{video_id}-w{w_idx}",
+                        label_suffix=f"[window-{w_idx}]",
+                        window=(w_idx, round(w_end - w_start, 3)),
+                    )
                     # Offset window-relative timestamps back onto the episode timeline
                     for seg in w_segs:
                         seg["start"] += w_start

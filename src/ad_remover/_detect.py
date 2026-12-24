@@ -16,6 +16,7 @@ import json
 import logging
 import sys
 
+import run_events
 import settings
 from ad_remover._prompts import (
     _AD_DETECTION_PROMPT,
@@ -81,7 +82,9 @@ def _verify_ad_segment(
 
     try:
         response = _pkg().retry_aws_call(
-            lambda p=prompt: bedrock_client.converse(
+            lambda p=prompt: run_events.converse(
+                bedrock_client,
+                "ad_verify",
                 modelId=model_id,
                 system=[
                     {
@@ -171,7 +174,9 @@ def _narrow_oversized_segment(
 
     try:
         response = _pkg().retry_aws_call(
-            lambda p=prompt: bedrock_client.converse(
+            lambda p=prompt: run_events.converse(
+                bedrock_client,
+                "ad_narrow",
                 modelId=model_id,
                 system=[
                     {
@@ -308,7 +313,9 @@ def detect_ads(
         )
 
         response = _pkg().retry_aws_call(
-            lambda p=prompt: bedrock.converse(
+            lambda p=prompt: run_events.converse(
+                bedrock,
+                "ad_detect",
                 modelId=model_id,
                 system=[
                     {

@@ -4,6 +4,7 @@ import logging
 
 import boto3
 
+import run_events
 import settings
 from utils import retry_aws_call
 
@@ -54,7 +55,9 @@ def generate_episode_summary(
             client = boto3.client("bedrock-runtime", region_name=region)
 
         response = retry_aws_call(
-            lambda: client.converse(
+            lambda: run_events.converse(
+                client,
+                "summary",
                 modelId=model_id,
                 messages=[{"role": "user", "content": [{"text": prompt}]}],
                 inferenceConfig={"maxTokens": 256, "temperature": 0.3},

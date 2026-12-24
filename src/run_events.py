@@ -124,6 +124,11 @@ def _write(run_dir: Path, event_type: str, fields: dict[str, Any], now: datetime
         os.close(fd)
 
 
+def active() -> bool:
+    """True when events are being recorded, so callers can skip work done only to report them."""
+    return _current_run_dir() is not None
+
+
 def emit(event_type: str, **fields: Any) -> None:
     """Append one event to the current run's ``events.jsonl``; never raises."""
     try:

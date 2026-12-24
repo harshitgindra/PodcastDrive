@@ -27,6 +27,8 @@ import urllib.error
 from collections.abc import Callable
 from typing import TypeVar
 
+import run_events
+
 T = TypeVar("T")
 
 _logger = logging.getLogger(__name__)
@@ -125,6 +127,9 @@ def retry_call(
                 attempts,
                 exc,
                 delay,
+            )
+            run_events.emit(
+                "retry", label=name, attempt=attempt + 1, attempts=attempts, error=f"{type(exc).__name__}: {exc}"[:300]
             )
             time.sleep(delay)
 

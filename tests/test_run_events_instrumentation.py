@@ -1,0 +1,137 @@
+"""Instrumentation hooks: each pipeline stage writes the run event it owns."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+import run_events
+
+
+@pytest.fixture
+def run_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("RUN_LOGS_HOST", "h")
+    monkeypatch.setenv("RUN_GIT_SHA", "s")
+    path = run_events.start_run(tmp_path, kind="sync", mode="sync")
+    monkeypatch.setenv("RUN_DIR", str(path))
+    return path
+
+
+def events(run_dir: Path, event_type: str) -> list[dict]:
+    lines = (run_dir / "events.jsonl").read_text().splitlines()
+    return [e for e in map(json.loads, lines) if e["type"] == event_type]
+
+
+class TestRetry:
+    def test_each_retry_is_recorded(self, run_dir):
+        from retry import retry_call
+
+        calls = iter([OSError("reset"), OSError("reset"), "ok"])
+
+        def flaky():
+            item = next(calls)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        with run_events.scope(podcast="p"):
+            assert retry_call(flaky, attempts=3, label="download") == "ok"
+        retries = events(run_dir, "retry")
+        assert [r["attempt"] for r in retries] == [1, 2]
+        assert retries[0]["label"] == "download"
+        assert retries[0]["error"] == "OSError: reset"
+        assert retries[0]["podcast"] == "p"
+
+
+def _bedrock_client(*replies):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    client = MagicMock()
+    client.meta = SimpleNamespace(service_model=SimpleNamespace(service_name="bedrock-runtime"))
+    client.converse.side_effect = [
+        {"output": {"message": {"content": [{"text": r}]}}, "usage": {"inputTokens": 100 + i, "outputTokens": 7}}
+        for i, r in enumerate(replies)
+    ]
+    return client
+
+
+_TRANSCRIPT = [
+    {"start": 0.0, "end": 10.0, "text": "Welcome to the show."},
+    {"start": 10.0, "end": 110.0, "text": "This episode is brought to you by Acme. Use code SAVE."},
+    {"start": 110.0, "end": 300.0, "text": "Back to the interview."},
+]
+
+
+class TestBedrockCalls:
+    def test_detect_and_verify_calls_are_recorded(self, run_dir, monkeypatch):
+        import sys
+
+        import ad_remover  # noqa: F401
+
+        ar = sys.modules["ad_remover"]
+        monkeypatch.setenv("AD_VERIFY_THRESHOLD_SECS", "90")
+        monkeypatch.setattr(ar, "retry_aws_call", lambda fn, **kw: fn())
+        client = _bedrock_client('{"start": 10.0, "end": 110.0}]', '"is_ad": true, "reason": "sponsor"}')
+        ar.detect_ads(_TRANSCRIPT, client=client, detect_model_id="m-detect", verify_model_id="m-verify")
+        calls = events(run_dir, "bedrock_call")
+        assert [(c["label"], c["model"], c["input_tokens"]) for c in calls] == [
+            ("ad_detect", "m-detect", 100),
+            ("ad_verify", "m-verify", 101),
+        ]
+
+    def test_summary_call_is_recorded(self, run_dir):
+        from unittest.mock import patch
+
+        from summary_generator import generate_episode_summary
+
+        client = _bedrock_client("A summary.")
+        with patch("summary_generator.retry_aws_call", side_effect=lambda fn, **kw: fn()):
+            generate_episode_summary(_TRANSCRIPT, "Ep", model_id="m-sum", client=client)
+        (call,) = events(run_dir, "bedrock_call")
+        assert call["label"] == "summary" and call["model"] == "m-sum" and call["output_tokens"] == 7
+
+
+class TestTranscribeCalls:
+    def _patch(self, monkeypatch, job):
+        import sys
+        from unittest.mock import MagicMock
+
+        import ad_remover  # noqa: F401
+
+        ar = sys.modules["ad_remover"]
+        tr = sys.modules["ad_remover._transcribe"]
+        monkeypatch.setenv("S3_BUCKET", "b")
+        monkeypatch.setenv("TRANSCRIBE_CACHE_ENABLED", "false")
+        monkeypatch.setattr(ar, "boto3", MagicMock())
+        monkeypatch.setattr(ar, "_get_audio_duration", lambda p: 1800.5)
+        monkeypatch.setattr(tr, "_run_transcribe_job", job)
+        return tr
+
+    def test_full_file_job_records_audio_seconds_and_outcome(self, run_dir, monkeypatch):
+        tr = self._patch(monkeypatch, lambda *a, **k: [{"start": 0, "end": 1, "text": "x"}])
+        tr.transcribe_audio("/tmp/a.mp3", "ep1")
+        (call,) = events(run_dir, "transcribe_call")
+        assert call["audio_secs"] == 1800.5
+        assert call["ok"] is True and call["segments"] == 1
+        assert "wall_secs" in call
+
+    def test_failed_job_is_recorded_and_reraised(self, run_dir, monkeypatch):
+        def boom(*a, **k):
+            raise RuntimeError("Transcribe job pad-x timed out after 60s")
+
+        tr = self._patch(monkeypatch, boom)
+        with pytest.raises(RuntimeError):
+            tr.transcribe_audio("/tmp/a.mp3", "ep1")
+        (call,) = events(run_dir, "transcribe_call")
+        assert call["ok"] is False and "timed out" in call["error"]
+
+    def test_window_jobs_record_window_length(self, run_dir, monkeypatch):
+        tr = self._patch(monkeypatch, lambda *a, **k: [])
+        monkeypatch.setenv("AD_TRANSCRIBE_WINDOWS", "0:300")
+        import sys
+
+        monkeypatch.setattr(sys.modules["ad_remover"], "_extract_audio_window", lambda *a: None)
+        tr.transcribe_audio("/tmp/a.mp3", "ep1")
+        (call,) = events(run_dir, "transcribe_call")
+        assert call["audio_secs"] == 300.0 and call["window"] == 0
