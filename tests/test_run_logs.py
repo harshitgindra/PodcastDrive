@@ -233,3 +233,75 @@ def test_stats_module_and_run_logs_cli_import_cleanly():
     import importlib
 
     assert importlib.import_module("run_logs").main
+
+
+class TestCli:
+    @pytest.fixture
+    def bucket_env(self, monkeypatch, s3):
+        monkeypatch.setenv("RUN_LOGS_BUCKET", BUCKET)
+        monkeypatch.setenv("RUN_LOGS_REGION", "us-west-2")
+
+    def test_push_pull_prune_round_trip(self, tmp_path, bucket_env, capsys):
+        run_dir = _finished_run(tmp_path / "logs", datetime.now(UTC))
+
+        assert run_logs.main(["push", "--log-dir", str(tmp_path / "logs")]) == 0
+        assert json.loads(capsys.readouterr().out)["uploaded_runs"] == 1
+
+        assert run_logs.main(["pull", "--since", "1d", "--to", str(tmp_path / "audit"), "--host", "test-mac"]) == 0
+        assert json.loads(capsys.readouterr().out)["runs"] == 1
+        assert list((tmp_path / "audit" / "test-mac").rglob(f"{run_dir.name}/events.jsonl"))
+
+        assert run_logs.main(["prune", "--log-dir", str(tmp_path / "logs"), "--days", "1"]) == 0
+        assert json.loads(capsys.readouterr().out) == {"pruned": 0}
+
+    def test_push_reports_failure_in_its_exit_code(self, tmp_path, bucket_env, monkeypatch, capsys):
+        _finished_run(tmp_path, WHEN)
+        monkeypatch.setattr(run_logs, "_push_one", lambda *a: (_ for _ in ()).throw(OSError("network down")))
+        assert run_logs.main(["push", "--log-dir", str(tmp_path)]) == 1
+        assert "network down" in json.loads(capsys.readouterr().out)["errors"][0]
+
+    def test_pull_without_a_bucket_exits_with_the_reason(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("RUN_LOGS_BUCKET", "")
+        with pytest.raises(SystemExit, match="RUN_LOGS_BUCKET is empty"):
+            run_logs.main(["pull", "--to", str(tmp_path)])
+
+    def test_since_must_be_a_day_count(self, capsys):
+        with pytest.raises(SystemExit):
+            run_logs.main(["pull", "--since", "a week"])
+        assert "expected a number of days" in capsys.readouterr().err
+
+
+class TestEdges:
+    def test_unparseable_json_files_are_still_redacted_as_text(self):
+        key = "AKIA" + "ABCDEFGHIJKLMNOP"
+        assert key not in run_logs._sanitise("x.json", f"not json {key}".encode()).decode()
+        out = run_logs._sanitise("x.jsonl", f'{{"a":1}}\nbroken {key}\n'.encode()).decode()
+        assert key not in out and '{"a":1}' in out
+        assert run_logs._sanitise("x.jsonl", b"") == b""
+
+    def test_unreadable_meta_falls_back_to_this_host(self, tmp_path):
+        run_dir = tmp_path / "r"
+        run_dir.mkdir()
+        (run_dir / run_events.META_FILE).write_text("{broken")
+        assert run_logs._host_of(run_dir) == "test-mac"
+
+    def test_unreadable_events_file_is_not_finished(self, tmp_path):
+        run_dir = tmp_path / "r"
+        (run_dir / run_events.EVENTS_FILE).mkdir(parents=True)
+        assert run_logs._is_finished(run_dir) is False
+
+    def test_a_directory_inside_a_run_is_skipped(self, tmp_path):
+        assert run_logs._skip_reason(tmp_path, 10) == "directory"
+
+    def test_push_never_raises_even_when_listing_fails(self, tmp_path, store, monkeypatch):
+        monkeypatch.setattr(run_logs, "run_folders", lambda _d: (_ for _ in ()).throw(PermissionError("denied")))
+        summary = run_logs.push(tmp_path, store=store)
+        assert summary["errors"] == ["PermissionError: denied"]
+
+    def test_pull_ignores_keys_that_would_escape_the_destination(self, tmp_path, store, s3):
+        today = datetime.now(UTC)
+        s3.put_object(Bucket=BUCKET, Key=f"{PREFIX}mini/{today:%Y/%m/%d}/../../../../../escape.log", Body=b"x")
+        s3.put_object(Bucket=BUCKET, Key=f"{PREFIX}mini/{today:%Y/%m/%d}/r1/run.log", Body=b"ok")
+        summary = run_logs.pull(tmp_path / "audit", since_days=0, store=store, host="mini")
+        assert not list(tmp_path.rglob("escape.log"))
+        assert summary["downloaded"] == 1, "one bad key must not block the rest of the audit"

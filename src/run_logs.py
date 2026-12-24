@@ -172,12 +172,13 @@ def _push_one(store, run_dir: Path, max_bytes: int) -> int:
                 "redacted": clean != data,
             }
         )
+    uploaded_at = datetime.now(UTC).isoformat()
     manifest = {
         "schema": run_events.SCHEMA_VERSION,
         "run_id": run_dir.name,
         "host": host,
         "finished": _is_finished(run_dir),
-        "uploaded_at": datetime.now(UTC).isoformat(),
+        "uploaded_at": uploaded_at,
         "files": files,
         "skipped": skipped,
     }
@@ -186,7 +187,7 @@ def _push_one(store, run_dir: Path, max_bytes: int) -> int:
         (json.dumps(manifest, indent=2) + "\n").encode(),
         "application/json",
     )
-    (run_dir / UPLOADED_MARKER).write_text(manifest["uploaded_at"] + "\n")
+    (run_dir / UPLOADED_MARKER).write_text(uploaded_at + "\n")
     return len(files)
 
 
@@ -266,7 +267,11 @@ def pull(
     for host_prefix in hosts:
         for day in days:
             for obj in store.list_objects(f"{host_prefix}{day:%Y/%m/%d}/"):
-                key = store.guard(obj["Key"])
+                try:
+                    key = store.guard(obj["Key"])
+                except ValueError as exc:
+                    logger.warning("[RunLogs] skipping unsafe key: %s", exc)
+                    continue
                 rel = key[len(store.prefix) :]
                 dest = (dest_root / rel).resolve()
                 if dest_root not in dest.parents:

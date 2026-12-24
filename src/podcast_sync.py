@@ -120,6 +120,7 @@ def _episode_outcome(result: dict) -> dict:
             "error_code": type(exc).__name__ if exc is not None else "UNKNOWN",
             "error": str(exc)[:300],
         }
+    code: str | None
     if result.get("held_for_ffmpeg"):
         outcome, code = "held", FFMPEG_CRASHED
     elif result.get("repair_failed"):

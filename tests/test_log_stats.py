@@ -155,3 +155,20 @@ def test_imports_only_the_standard_library():
     )
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == ""
+
+
+def test_cli_text_in_process(tmp_path, capsys):
+    _fixture(tmp_path)
+    assert log_stats.main([str(tmp_path)]) == 0
+    assert "Runs: 4" in capsys.readouterr().out
+
+
+def test_cli_missing_folder_fails_cleanly(tmp_path, capsys):
+    assert log_stats.main([str(tmp_path / "nope")]) != 0
+
+
+def test_blank_and_non_object_lines_are_handled(tmp_path):
+    run_dir = tmp_path / "h" / "2026" / "12" / "24" / "r"
+    run_dir.mkdir(parents=True)
+    (run_dir / "events.jsonl").write_text('\n[1, 2]\n{"schema": 1, "type": "run_start", "kind": "sync"}\n')
+    assert log_stats.compute(tmp_path)["unreadable_lines"] == 1
