@@ -156,6 +156,19 @@ class TestRunnerRecordsTheRun:
         assert proc.returncode == 0
         assert not push_env.exists() or "RUN_LOGS_BUCKET=shared" not in push_env.read_text()
 
+    def test_env_file_is_tightened_to_owner_only(self, project):
+        project.env_file.chmod(0o644)
+        proc, _calls, _log = run_runner(project)
+        assert proc.returncode == 0, proc.stderr
+        assert project.env_file.stat().st_mode & 0o777 == 0o600
+        assert "Tightened permissions on mediasync.env" in proc.stdout + proc.stderr
+
+    def test_an_already_private_env_file_is_left_alone_quietly(self, project):
+        project.env_file.chmod(0o600)
+        proc, _calls, _log = run_runner(project)
+        assert proc.returncode == 0
+        assert "Tightened" not in proc.stdout + proc.stderr
+
     def test_nothing_is_written_inside_the_project(self, project):
         run_runner(project)
         assert not (project.root / "logs").exists()

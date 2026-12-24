@@ -98,6 +98,18 @@ if [ ! -f "$ENV_FILE" ]; then
     alert_failure 1 "mediasync.env is missing — nothing ran."
     exit 1
 fi
+# It holds the OneDrive refresh token and other secrets; editors and copies
+# often leave it group/world readable. GNU stat first, as in run.sh.
+ENV_MODE=$(stat -c '%a' "$ENV_FILE" 2>/dev/null) \
+    || ENV_MODE=$(stat -f '%Lp' "$ENV_FILE" 2>/dev/null) \
+    || ENV_MODE=""
+if [ "$ENV_MODE" != "600" ]; then
+    if chmod 600 "$ENV_FILE" 2>/dev/null; then
+        echo "Tightened permissions on mediasync.env to 600" >&2
+    else
+        echo "Warning: could not tighten permissions on $ENV_FILE (currently ${ENV_MODE:-unknown})" >&2
+    fi
+fi
 set -a
 # shellcheck disable=SC1090
 source "$ENV_FILE"
