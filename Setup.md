@@ -89,15 +89,17 @@ macOS uses **Property List (`.plist`)** files to define background services. Pla
 
     <!-- Redirect stdout and stderr to log files -->
     <key>StandardOutPath</key>
-    <string>/absolute/path/to/your/project_folder/logs/launchd.stdout</string>
+    <string>/Users/YOU/.podcastdrive/logs/launchd.stdout</string>
     <key>StandardErrorPath</key>
-    <string>/absolute/path/to/your/project_folder/logs/launchd.stderr</string>
+    <string>/Users/YOU/.podcastdrive/logs/launchd.stderr</string>
 
 </dict>
 </plist>
 ```
 
-> **Note:** The `logs/` directory must exist before launchd runs the script. Create it manually or have your script create it with `mkdir -p`.
+> **Note:** The log directory must exist before launchd runs the script: `mkdir -p ~/.podcastdrive/logs`. launchd does not expand `~`, so write the full path. Keep it outside the project folder so launchd output never lands in git or a SyncStuffs bundle. An existing agent that still writes to `<project>/logs/` keeps working; move it when convenient (`launchctl unload`, edit the two paths, `launchctl load`).
+>
+> Each run also writes its own folder under `~/.podcastdrive/logs/runs/` and uploads it to S3 when it ends — see [Run logs](README.md#run-logs) in the README for what each machine needs.
 
 ---
 

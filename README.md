@@ -231,9 +231,19 @@ cp config.env.example config.env
 | `NOTION_API_KEY` | | — | Notion integration token (when `CONFIG_PROVIDER=notion`) |
 | `NOTION_DATABASE_ID` | | — | Notion database ID (when `CONFIG_PROVIDER=notion`) |
 | **Logging** | | | |
-| `LOG_DIR` | | `./logs` | Directory for rotating log files |
+| `LOG_DIR` | | `~/.podcastdrive/logs` | Directory for rotating log files and per-run folders (`runs/`). Outside the repo so logs never reach git or SyncStuffs |
 | `LOG_LEVEL` | | `INFO` | Logging level: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 | `LOG_RETENTION_DAYS` | | `30` | Number of daily log files to keep |
+| **Run logs** (see [Run logs](#run-logs)) | | | |
+| `RUN_LOGS_BUCKET` | | — | Bucket for per-run logs. Empty keeps runs local only |
+| `RUN_LOGS_ROOT` | | `logs` | Top-level folder shared by all services |
+| `RUN_LOGS_SERVICE` | | `podcastdrive` | This service's folder under the root; uploads cannot leave `<root>/<service>/` |
+| `RUN_LOGS_PROFILE` | | — | Named AWS profile for log uploads. Empty uses the same credentials as the run |
+| `RUN_LOGS_REGION` | | — | Bucket region. Empty reads it from the bucket (HeadBucket), never guessed |
+| `RUN_LOGS_HOST` | | short hostname | Host folder name in S3. Set it where the hostname is unreadable |
+| `RUN_LOGS_PUSH_BUDGET_SECS` | | `20` | Time budget for the end-of-run upload; whatever does not fit is retried next run |
+| `RUN_LOGS_LOCAL_RETENTION_DAYS` | | `0` | Delete uploaded run folders older than this. `0` keeps everything |
+| `RUN_LOGS_MAX_FILE_MB` | | `20` | Larger files stay local and are listed as skipped in the manifest |
 | **Notifications** | | | |
 | `HEALTH_ALERT_URL` | | — | Webhook URL for HIGH-priority health alerts (Slack, ntfy.sh, PagerDuty, etc.) |
 | *(Herald)* | | — | Run-completion notifications are sent via [Herald](https://github.com/harshitgindra/Herald) if installed. No PodcastDrive config needed — Herald manages its own providers. |
@@ -310,6 +320,127 @@ The podcast feed is available at:
 ```
 https://your-cloudfront-domain/{playlist_id}/feed.xml
 ```
+
+---
+
+## Run logs
+
+Every `run.sh`, `run_mediasync.sh` and `shadow.sh` (replay) run writes one folder and uploads it when the run ends — on success, partial failure, lock conflict, lost lease, Ctrl-C or crash:
+
+```
+~/.podcastdrive/logs/runs/YYYY/MM/DD/<run-id>/       local (UTC dates)
+s3://<RUN_LOGS_BUCKET>/logs/podcastdrive/<host>/YYYY/MM/DD/<run-id>/
+  run_meta.json        run id, host, git sha, kind, start time
+  events.jsonl         one JSON event per line (schema 1)
+  run.log              this run's Python log
+  lock_renewal.log     distributed-lock heartbeat output
+  run_record.json      the run-history record (also in _meta/runs as before)
+  notify_results.json  per-episode results sent to the notifier
+  mediasync.log / shadow.log   for those runs
+  manifest.json        uploaded files with sha256, plus skipped files and why
+```
+
+`<run-id>` is `<UTC start>-<kind>-<random>`, e.g. `20261223T153001Z-sync-3fa9c1`. The existing `_meta/logs`, `_meta/runs` and `_meta/reports` objects in `S3_BUCKET` are unchanged; `health_report` still reads them.
+
+Every event carries `schema`, `ts` (UTC), `host`, `run_id`, `git_sha` (or `unknown`) and `type`:
+
+| `type` | Recorded fields |
+|---|---|
+| `run_start` / `run_end` | kind, mode / status (`success`, `partial_failure`, `lock_conflict`, `lock_failed`, `lease_lost`, `interrupted`, `failed`), exit code, duration |
+| `podcast` | podcast name, ok, counters, error code on a crash |
+| `episode` | source (rss/youtube), feed, episode, CDN tag, outcome, error code, duration |
+| `retry` | label, attempt, error |
+| `bedrock_call` | label, model, input/output tokens, latency (when Bedrock returns it), ok |
+| `transcribe_call` | audio seconds submitted, window, wall time, ok, error |
+| `ad_detection` | outcome, error code, cache or fresh, segments, seconds detected/removed, verify verdicts, splice attempts and fallback |
+| `lock` | action: `acquired`, `conflict`, `failed`, `lost`, `released` |
+| `cookie_refresh` | result: `refreshed`, `failed`, `fresh` |
+| `shadow_comparison` / `shadow_replay` | verdict per episode (no transcript text) / totals |
+| `mediasync_result` | processed, failed, deleted, skipped |
+
+**What is never uploaded:** only `.log`, `.json`, `.jsonl`, `.md` and `.txt` files are sent. Names containing cookie, credential, secret or token, `.env` and `config.*` files, binary or audio/video content and files over `RUN_LOGS_MAX_FILE_MB` stay local and are listed under `skipped` in the manifest. Everything uploaded is redacted first: AWS keys, secret-looking assignments, bearer tokens and presigned-URL query strings are replaced.
+
+**Failure handling:** the upload never fails or slows a run. It has a time budget (`RUN_LOGS_PUSH_BUDGET_SECS`, plus a hard kill 15 s later), and on any error it prints a warning, keeps the folder and retries on the next run. A folder is marked done with a local `.uploaded` file only after its manifest is written. A run killed so hard that it never ran its exit trap (power loss, `kill -9`) is uploaded by the next run once it has been idle for 6 hours.
+
+### Commands
+
+```bash
+./logs.sh push                      # upload anything not yet uploaded (what each run does at the end)
+./logs.sh pull --since 7d           # download the last 7 UTC days, all hosts, to ~/.podcastdrive/audit
+./logs.sh pull --since 30d --host hgindra-mbp --to /tmp/audit
+./logs.sh stats                     # summarise ~/.podcastdrive/audit
+./logs.sh stats /tmp/audit --json   # the same, as JSON
+./logs.sh prune --days 30           # delete uploaded local folders older than 30 days
+```
+
+`pull` skips files it already has, so re-running it only fetches new runs. `stats` reads only the pulled folder: it is standard library only and needs no AWS access, ffmpeg or yt-dlp.
+
+### Reading stats
+
+Output of `./logs.sh stats` over the synthetic smoke-test run used to verify the S3 path:
+
+```
+Runs: 1  (success 1)
+  hosts: hgindra-mbp 1
+  duration: median 0.404s, mean 0.404s, max 0.404s over 1 finished run(s)
+
+Podcasts (episodes: uploaded / failed / held / skipped, success rate):
+  smoke-feed: 1 / 1 / 0 / 0  50%
+CDNs (success rate over attempted episodes):
+  art19: 0% of 1
+  megaphone: 100% of 1
+Failure codes: HTTP_403 1
+Retries: 1 (s3_put 1)
+Ad removal: removed 1; 95s removed; splice attempts 1 (concat fallback 0); verify confirmed 1, rejected 0, unparsed 0, errors 0
+Cost drivers:
+  Bedrock smoke-model: 1 call(s), 0 failed, 1200 in / 80 out tokens, mean latency 900.0 ms
+  Transcribe: 1 job(s), 0 failed, 300s audio submitted
+Lock conflicts: 0  (lock events: {'acquired': 1})
+Cookie refresh: {'fresh': 1}
+```
+
+- **Runs** counts runs by final status. *Unterminated* runs have no `run_end`: crashed, killed, or still running when pulled.
+- **Podcasts / CDNs**: success rate is uploaded over attempted (uploaded + failed + held + repair_failed) episodes; skipped ones are not counted against it.
+- **Cost drivers** are what drives the AWS bill: Bedrock tokens per model and Transcribe audio seconds *submitted*. Transcribe's billed seconds are not available to the run, so they are not reported.
+- **Lock conflicts** are runs skipped because another machine held the lease.
+
+### Per-machine setup
+
+Each machine that runs PodcastDrive needs:
+
+1. `RUN_LOGS_BUCKET` set in `config.env` (and in `mediasync.env` for MediaSync runs, otherwise those runs are uploaded by the next `run.sh` run on the same machine).
+2. Credentials that can write the log prefix. `run.sh` already exports the `config.env` AWS keys; use `RUN_LOGS_PROFILE` for a separate profile.
+3. A readable host name. The S3 folder is the short hostname; set `RUN_LOGS_HOST` where that is a random string.
+4. Nothing for cron, launchd or EC2: the upload runs inside `run.sh`. Their console output (`launchd.stdout`, cron mail) is not copied into run folders; `run.log` and the events hold the same detail.
+
+`LOG_DIR` now defaults to `~/.podcastdrive/logs`. A `config.env` that still sets `LOG_DIR=./logs` keeps the old in-repo location — delete that line. Existing files under `<repo>/logs/` are not moved; remove them when you no longer need them.
+
+### Minimal IAM
+
+Producer (every machine that runs PodcastDrive):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::BUCKET/logs/podcastdrive/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::BUCKET",
+      "Condition": { "StringLike": { "s3:prefix": "logs/podcastdrive/*" } }
+    }
+  ]
+}
+```
+
+With an empty `RUN_LOGS_REGION` the region is read with HeadBucket, which is authorised by `s3:ListBucket` on the bucket without a prefix. With only the prefix-scoped statement above, set `RUN_LOGS_REGION` to the bucket's region (`aws s3api head-bucket --bucket BUCKET` prints it).
+
+Audit (whoever runs `pull`): the same `s3:ListBucket` statement plus `s3:GetObject` on `arn:aws:s3:::BUCKET/logs/podcastdrive/*`. Neither role needs delete.
 
 ---
 

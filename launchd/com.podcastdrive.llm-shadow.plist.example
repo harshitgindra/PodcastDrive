@@ -3,7 +3,8 @@
     "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   LM Studio shadow replay. Schedule it a couple of hours AFTER the daily run.sh
-  agent so the day's captures exist. Replace /ABSOLUTE/PATH/TO/PodcastDrive, then:
+  agent so the day's captures exist. Replace /ABSOLUTE/PATH/TO/PodcastDrive and
+  /Users/YOU (launchd does not expand ~; run `mkdir -p ~/.podcastdrive/logs` once), then:
     cp launchd/com.podcastdrive.llm-shadow.plist.example ~/Library/LaunchAgents/com.podcastdrive.llm-shadow.plist
     launchctl load ~/Library/LaunchAgents/com.podcastdrive.llm-shadow.plist
 -->
@@ -31,8 +32,8 @@
     </dict>
 
     <key>StandardOutPath</key>
-    <string>/ABSOLUTE/PATH/TO/PodcastDrive/logs/llm-shadow.stdout</string>
+    <string>/Users/YOU/.podcastdrive/logs/llm-shadow.stdout</string>
     <key>StandardErrorPath</key>
-    <string>/ABSOLUTE/PATH/TO/PodcastDrive/logs/llm-shadow.stderr</string>
+    <string>/Users/YOU/.podcastdrive/logs/llm-shadow.stderr</string>
 </dict>
 </plist>
