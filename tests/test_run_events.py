@@ -109,7 +109,9 @@ def test_scope_tags_nested_events_and_is_thread_local(run_dir):
 
 
 def test_end_run_records_status_and_duration(run_dir):
-    run_events.end_run(run_dir, status="partial_failure", exit_code=1, now=datetime(2026, 12, 24, 6, 20, 30, tzinfo=UTC))
+    run_events.end_run(
+        run_dir, status="partial_failure", exit_code=1, now=datetime(2026, 12, 24, 6, 20, 30, tzinfo=UTC)
+    )
     end = _events(run_dir)[-1]
     assert end["type"] == "run_end"
     assert end["status"] == "partial_failure"
@@ -164,7 +166,12 @@ def test_redact_drops_secret_valued_keys_but_keeps_token_counts():
     out = run_events.redact(
         {"input_tokens": 12, "output_tokens": 3, "refresh_token": "abc", "nested": {"api_key": "k", "n": "ok"}}
     )
-    assert out == {"input_tokens": 12, "output_tokens": 3, "refresh_token": "[redacted]", "nested": {"api_key": "[redacted]", "n": "ok"}}
+    assert out == {
+        "input_tokens": 12,
+        "output_tokens": 3,
+        "refresh_token": "[redacted]",
+        "nested": {"api_key": "[redacted]", "n": "ok"},
+    }
 
 
 def test_emitted_fields_are_redacted(run_dir):

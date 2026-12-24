@@ -42,6 +42,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import run_events
 import settings
 from llm_shadow_metrics import build_report, compare_ads, render_markdown
 from lmstudio_client import LMStudioClient, LMStudioError
@@ -356,7 +357,22 @@ def replay(client=None) -> dict[str, Any]:
                 result["local"]["detect_secs"],
                 result["bedrock"].get("detect_secs") or 0,
             )
+            run_events.emit(
+                "shadow_comparison",
+                feed=result["namespace"],
+                episode=result["video_id"],
+                local_model=result["local"]["model"],
+                error=result["local"]["error"],
+                verdict=c.get("verdict"),
+                iou=c.get("iou"),
+                missed_secs=c.get("missed_secs"),
+                extra_secs=c.get("extra_secs"),
+                local_detect_secs=result["local"]["detect_secs"],
+                bedrock_detect_secs=result["bedrock"].get("detect_secs"),
+                **{f"local_{k}": v for k, v in result["local"]["stats"].items()},
+            )
     summary["remaining"] = len(_pending_files(root))
+    run_events.emit("shadow_replay", **summary)
     return summary
 
 

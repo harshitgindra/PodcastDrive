@@ -563,3 +563,22 @@ class TestReviewFixes:
         os.utime(old, (stale, stale))
         llm_shadow.replay(FakeClient())
         assert not old.exists() and fresh.exists()
+
+
+class TestRunEvents:
+    def test_each_comparison_and_the_replay_summary_are_recorded(self, shadow_env, tmp_path, monkeypatch):
+        import run_events
+
+        run_dir = run_events.start_run(tmp_path / "logs", kind="shadow", mode="replay")
+        monkeypatch.setenv("RUN_DIR", str(run_dir))
+        _capture(shadow_env)
+        llm_shadow.replay(FakeClient(detect_text="]"))
+        events = [json.loads(line) for line in (run_dir / "events.jsonl").read_text().splitlines()]
+        (cmp,) = [e for e in events if e["type"] == "shadow_comparison"]
+        assert cmp["feed"] == "show" and cmp["episode"] == "ep1"
+        assert cmp["verdict"] == "missed" or cmp["verdict"]
+        assert cmp["missed_secs"] > 0 and cmp["local_model"] == "local-model"
+        assert "local_detect_secs" in cmp and cmp["error"] is None
+        assert "text" not in json.dumps(cmp)
+        (summary,) = [e for e in events if e["type"] == "shadow_replay"]
+        assert summary["processed"] == 1

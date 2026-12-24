@@ -218,7 +218,11 @@ class TestPodcastEpisodeOutcome:
                 "uploaded",
                 "SPLICE_FAILED",
             ),
-            ({"ok": True, "uploaded": False, "held_for_ffmpeg": True, "fail_reason": "FFMPEG_CRASHED: y"}, "held", "FFMPEG_CRASHED"),
+            (
+                {"ok": True, "uploaded": False, "held_for_ffmpeg": True, "fail_reason": "FFMPEG_CRASHED: y"},
+                "held",
+                "FFMPEG_CRASHED",
+            ),
             ({"ok": True, "uploaded": False, "download_validation_failed": True}, "failed", "DOWNLOAD_INVALID"),
             ({"ok": True, "uploaded": False, "repair_failed": True}, "repair_failed", "REPAIR_FAILED"),
             ({"ok": True, "uploaded": False, "splice_failed": True}, "failed", "SPLICE_FAILED"),

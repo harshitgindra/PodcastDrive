@@ -215,3 +215,24 @@ class TestNotifyException:
             herald_job_id="j",
         )
         _notify(config, RunStats(processed=1), 10)
+
+
+class TestRunEvent:
+    @patch("mediasync.cli._notify")
+    @patch("mediasync.cli.run")
+    @patch("mediasync.cli.Config.from_env")
+    def test_run_counters_are_recorded(self, mock_env, mock_run, mock_notify, mock_config, tmp_path, monkeypatch):
+        import json
+
+        import run_events
+
+        run_dir = run_events.start_run(tmp_path, kind="mediasync", mode="mediasync")
+        monkeypatch.setenv("RUN_DIR", str(run_dir))
+        mock_env.return_value = mock_config
+        mock_run.return_value = RunStats(processed=3, failed=1, deleted=2, skipped=4)
+        main([])
+        events = [json.loads(line) for line in (run_dir / "events.jsonl").read_text().splitlines()]
+        (result,) = [e for e in events if e["type"] == "mediasync_result"]
+        assert (result["processed"], result["failed"], result["deleted"], result["skipped"]) == (3, 1, 2, 4)
+        assert result["storage_backend"] == mock_config.storage_backend
+        assert "elapsed_secs" in result

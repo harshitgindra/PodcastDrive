@@ -474,7 +474,7 @@ SECTIONS: Final[tuple[tuple[str, tuple[Setting, ...]], ...]] = (
             ),
             _i("RUN_LOGS_MAX_FILE_MB", 20, "Files larger than this are listed in the run manifest but not uploaded."),
             _s("RUN_DIR", "", "This run's local folder, set by run.sh / run_mediasync.sh / shadow.sh.", internal=True),
-            _s("RUN_GIT_SHA", "", "Commit recorded in run events; empty asks git, then \"unknown\".", internal=True),
+            _s("RUN_GIT_SHA", "", 'Commit recorded in run events; empty asks git, then "unknown".', internal=True),
         ),
     ),
     (

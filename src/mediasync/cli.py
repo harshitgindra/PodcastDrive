@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 import aws
+import run_events
 from mediasync.config import Config
 from mediasync.pipeline import RunStats, run
 
@@ -91,6 +92,15 @@ def main(argv: list[str] | None = None) -> int:
     stats = run(config)
     elapsed = int(time.time() - start)
 
+    run_events.emit(
+        "mediasync_result",
+        processed=stats.processed,
+        failed=stats.failed,
+        deleted=stats.deleted,
+        skipped=stats.skipped,
+        storage_backend=config.storage_backend,
+        elapsed_secs=elapsed,
+    )
     _notify(config, stats, elapsed)
     return 1 if stats.failed > 0 else 0
 
