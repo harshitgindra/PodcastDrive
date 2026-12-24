@@ -39,6 +39,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Final, Literal
 
 _logger = logging.getLogger("settings")
@@ -432,10 +433,48 @@ SECTIONS: Final[tuple[tuple[str, tuple[Setting, ...]], ...]] = (
     (
         "Logging",
         (
-            _s("LOG_DIR", "./logs", "Directory for rotating log files (local runs only; ignored on Lambda)."),
+            _s(
+                "LOG_DIR",
+                "~/.podcastdrive/logs",
+                "Directory for log files and per-run folders (local runs only; ignored on Lambda). Kept outside "
+                "the repo so logs never reach git or a folder-sync tool.",
+            ),
             _s("LOG_LEVEL", "INFO", "Logging level: DEBUG, INFO, WARNING or ERROR."),
             _s("LOG_FORMAT", "", 'Set to "json" for structured logs; anything else gives human-readable lines.'),
             _i("LOG_RETENTION_DAYS", 30, "Daily log files to keep before the oldest is deleted."),
+        ),
+    ),
+    (
+        "Run logs (per-run folders shipped to S3 for audit)",
+        (
+            _s(
+                "RUN_LOGS_BUCKET",
+                "",
+                "Bucket that receives each run's folder under <root>/<service>/<host>/YYYY/MM/DD/<run-id>/. "
+                "Empty keeps run logs local only.",
+            ),
+            _s("RUN_LOGS_ROOT", "logs", "Top-level folder in RUN_LOGS_BUCKET shared by all services."),
+            _s("RUN_LOGS_SERVICE", "podcastdrive", "This service's folder under RUN_LOGS_ROOT."),
+            _s(
+                "RUN_LOGS_PROFILE",
+                "",
+                "AWS profile for run-log uploads and pulls. Empty uses the credentials already in the environment.",
+            ),
+            _s("RUN_LOGS_REGION", "", "Region of RUN_LOGS_BUCKET. Empty reads it from the bucket (HeadBucket)."),
+            _s("RUN_LOGS_HOST", "", "Host folder name. Empty uses the short hostname, lowercased."),
+            _i(
+                "RUN_LOGS_PUSH_BUDGET_SECS",
+                20,
+                "Most time the end-of-run upload may take; what is left over is retried by the next run.",
+            ),
+            _i(
+                "RUN_LOGS_LOCAL_RETENTION_DAYS",
+                0,
+                "Delete local run folders this many days after they were uploaded. 0 keeps them forever.",
+            ),
+            _i("RUN_LOGS_MAX_FILE_MB", 20, "Files larger than this are listed in the run manifest but not uploaded."),
+            _s("RUN_DIR", "", "This run's local folder, set by run.sh / run_mediasync.sh / shadow.sh.", internal=True),
+            _s("RUN_GIT_SHA", "", "Commit recorded in run events; empty asks git, then \"unknown\".", internal=True),
         ),
     ),
     (
@@ -552,6 +591,11 @@ def get(name: str, default: Any = _UNSET) -> Any:
     if raw is None:
         return effective_default
     return _coerce(setting, raw, effective_default)
+
+
+def log_dir() -> Path:
+    """Return ``LOG_DIR`` with ``~`` expanded; the default lives under the home directory."""
+    return Path(os.path.expanduser(get("LOG_DIR")))
 
 
 def names() -> frozenset[str]:

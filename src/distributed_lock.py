@@ -102,7 +102,7 @@ class S3Lock:
         self.lock_key = lock_key
         self.renew_interval = renew_interval
         self.runner = settings.get("RUNNER", default="unknown")
-        self.owner_file = Path(owner_file) if owner_file else Path(settings.get("LOG_DIR")) / OWNER_FILE_NAME
+        self.owner_file = Path(owner_file) if owner_file else settings.log_dir() / OWNER_FILE_NAME
         self._owner_id = owner_id
         self._s3 = boto3.client("s3")
         self._acquired = False

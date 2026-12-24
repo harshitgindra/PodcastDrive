@@ -112,7 +112,7 @@ def setup_logging(
     # Allow env-var overrides so cron / launchd jobs can tune without code changes.
     log_level = settings.get("LOG_LEVEL", default=log_level).upper()
     retention_days = settings.get("LOG_RETENTION_DAYS", default=retention_days)
-    log_dir = settings.get("LOG_DIR", default=log_dir)
+    log_dir = os.path.expanduser(settings.get("LOG_DIR", default=log_dir))
     use_json = settings.get("LOG_FORMAT").lower() == "json"
 
     numeric_level = getattr(logging, log_level, logging.INFO)

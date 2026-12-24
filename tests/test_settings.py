@@ -361,3 +361,19 @@ class TestCli:
 
     def test_unset_sentinel_has_a_readable_repr(self):
         assert repr(settings._UNSET) == "<unset>"
+
+
+class TestLogDir:
+    def test_default_is_outside_the_repo_and_expanded(self, monkeypatch, tmp_path):
+        import settings
+
+        monkeypatch.delenv("LOG_DIR", raising=False)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        assert settings.log_dir() == tmp_path / ".podcastdrive" / "logs"
+
+    def test_env_override_expands_tilde(self, monkeypatch, tmp_path):
+        import settings
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("LOG_DIR", "~/elsewhere")
+        assert settings.log_dir() == tmp_path / "elsewhere"

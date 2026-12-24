@@ -61,7 +61,7 @@ def upload_run_log(
     if not bucket:
         return None
 
-    log_dir = log_dir or settings.get("LOG_DIR")
+    log_dir = log_dir or settings.log_dir()
     log_file = Path(log_dir) / "playlist_downloader.log"
 
     if not log_file.exists():
