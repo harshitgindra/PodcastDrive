@@ -13,6 +13,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV="${SCRIPT_DIR}/.venv"
+# shellcheck disable=SC1091
+source "${SCRIPT_DIR}/scripts/run_log_hooks.sh"
 
 # --- Failure alerting ---
 # mediasync.cli sends a Telegram summary at the end of a *completed* pipeline
@@ -27,7 +29,13 @@ SUMMARY_SENTINEL="${NOTIFY_DIR}/summary-sent"
 # mediasync.cli touches this once a summary is actually delivered; that is how
 # the two sides agree on who alerts, without changing any exit code.
 export MEDIASYNC_NOTIFY_SENTINEL="$SUMMARY_SENTINEL"
-trap 'rm -rf "$NOTIFY_DIR"' EXIT
+# shellcheck disable=SC2329  # invoked by the EXIT trap
+on_exit() {
+    local rc=$?
+    rm -rf "$NOTIFY_DIR"
+    if [ "$rc" -eq 0 ]; then runlog_finish success 0; else runlog_finish failed "$rc"; fi
+}
+trap on_exit EXIT
 
 alert_failure() {
     local status="$1" reason="$2" log_file="${3:-}"
@@ -94,9 +102,17 @@ export PYTHONPATH="${SCRIPT_DIR}/src${PYTHONPATH:+:$PYTHONPATH}"
 # Herald invokes this with `reply: exit`, which routes stdout/stderr to
 # DEVNULL. Without an on-disk log a failure is undiagnosable after the fact,
 # which is how a real ENOENT failure went unexplained. Tee unconditionally.
-LOG_DIR="${LOG_DIR:-${SCRIPT_DIR}/logs}"
+LOG_DIR="${LOG_DIR:-${HOME}/.podcastdrive/logs}"
+LOG_DIR="${LOG_DIR/#\~/$HOME}"
 mkdir -p "$LOG_DIR"
-LOG_FILE="${LOG_DIR}/mediasync-$(date -u +%Y%m%dT%H%M%SZ).log"
+export LOG_DIR
+VENV_PYTHON="${VENV}/bin/python"
+runlog_start mediasync "$*"
+if [ -n "${RUN_DIR:-}" ]; then
+    LOG_FILE="${RUN_DIR}/mediasync.log"
+else
+    LOG_FILE="${LOG_DIR}/mediasync-$(date -u +%Y%m%dT%H%M%SZ).log"
+fi
 
 {
     echo "=== MediaSync run $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="

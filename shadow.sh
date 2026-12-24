@@ -28,5 +28,21 @@ if [ ! -x "$VENV_PYTHON" ]; then
 fi
 
 export PYTHONPATH="${SCRIPT_DIR}/src${PYTHONPATH:+:$PYTHONPATH}"
-mkdir -p "${SCRIPT_DIR}/logs"
-exec "$VENV_PYTHON" -m llm_shadow "${@:-replay}"
+LOG_DIR="${LOG_DIR:-${HOME}/.podcastdrive/logs}"
+LOG_DIR="${LOG_DIR/#\~/$HOME}"
+mkdir -p "$LOG_DIR"
+export LOG_DIR
+
+# Only a replay is a run worth recording; report and status are read-only views.
+if [ "${1:-replay}" != replay ]; then
+    exec "$VENV_PYTHON" -m llm_shadow "$@"
+fi
+# shellcheck disable=SC1091
+source "${SCRIPT_DIR}/scripts/run_log_hooks.sh"
+runlog_start shadow replay
+trap 'rc=$?; if [ "$rc" -eq 0 ]; then runlog_finish success 0; else runlog_finish failed "$rc"; fi' EXIT
+if [ -n "${RUN_DIR:-}" ]; then
+    "$VENV_PYTHON" -m llm_shadow "${@:-replay}" 2>&1 | tee -a "${RUN_DIR}/shadow.log"
+else
+    "$VENV_PYTHON" -m llm_shadow "${@:-replay}"
+fi

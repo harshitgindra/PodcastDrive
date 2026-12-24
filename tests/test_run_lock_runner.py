@@ -97,6 +97,7 @@ def harness(tmp_path):
             "#!/bin/bash\nset -euo pipefail\n"
             + _block(HELPERS)
             + f'\nSCRIPT_DIR="{tmp_path}"\nLOG_DIR="{tmp_path}/logs"\nmkdir -p "$LOG_DIR"\n'
+            + f'source "{RUN_SH.parent / "scripts" / "run_log_hooks.sh"}"\n'
             + prelude
             + body,
         )

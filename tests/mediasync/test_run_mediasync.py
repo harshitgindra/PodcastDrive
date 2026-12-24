@@ -7,9 +7,11 @@ Herald and no real pipeline are involved.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -20,7 +22,8 @@ from mediasync.cli import _mark_summary_sent, _notify
 from mediasync.config import Config, Profile
 from mediasync.pipeline import RunStats
 
-RUNNER = Path(__file__).resolve().parents[2] / "run_mediasync.sh"
+REPO = Path(__file__).resolve().parents[2]
+RUNNER = REPO / "run_mediasync.sh"
 
 ENV_FILE_BODY = """MEDIASYNC_STORAGE=onedrive
 MEDIASYNC_ONEDRIVE_REFRESH_TOKEN=super-secret-refresh-token
@@ -32,7 +35,9 @@ echo "--- call end ---" >>"$HERALD_CALLS"
 exit "${FAKE_HERALD_EXIT:-0}"
 """
 
+# The run-log hooks run on the real interpreter, so the run folder is real.
 FAKE_PYTHON = """#!/usr/bin/env bash
+case "$2" in run_events|run_logs) exec "{python}" "$@" ;; esac
 echo "fake mediasync ran: $*"
 if [ -e "${MEDIASYNC_NOTIFY_SENTINEL:-/nonexistent}" ]; then
     echo "sentinel: present"
@@ -52,12 +57,15 @@ def project(tmp_path):
     root = tmp_path / "proj"
     root.mkdir()
     shutil.copy(RUNNER, root / "run_mediasync.sh")
+    (root / "scripts").mkdir()
+    shutil.copy(REPO / "scripts" / "run_log_hooks.sh", root / "scripts" / "run_log_hooks.sh")
+    (root / "src").symlink_to(REPO / "src")
     (root / "mediasync.env").write_text(ENV_FILE_BODY)
 
     venv_bin = root / ".venv" / "bin"
     venv_bin.mkdir(parents=True)
     python = venv_bin / "python"
-    python.write_text(FAKE_PYTHON)
+    python.write_text(FAKE_PYTHON.replace("{python}", sys.executable))
     python.chmod(0o755)
 
     fake_bin = tmp_path / "bin"
@@ -92,9 +100,25 @@ def run_runner(project, *, args=(), env=None, with_herald=True):
         timeout=60,
     )
     calls = project.herald_calls.read_text() if project.herald_calls.exists() else ""
-    logs = sorted((project.root / "logs").glob("mediasync-*.log"))
+    logs = sorted((project.root / ".podcastdrive" / "logs").rglob("mediasync*.log"))
     log_text = logs[-1].read_text() if logs else ""
     return proc, calls, log_text
+
+
+class TestRunnerRecordsTheRun:
+    def test_run_folder_holds_the_log_and_the_outcome(self, project):
+        proc, _calls, log_text = run_runner(project, args=("--dry-run",), env={"FAKE_PYTHON_EXIT": "3"})
+
+        assert proc.returncode == 3
+        (events_file,) = (project.root / ".podcastdrive" / "logs" / "runs").rglob("events.jsonl")
+        assert (events_file.parent / "mediasync.log").read_text() == log_text
+        events = [json.loads(line) for line in events_file.read_text().splitlines()]
+        assert (events[0]["type"], events[0]["kind"], events[0]["mode"]) == ("run_start", "mediasync", "--dry-run")
+        assert (events[-1]["type"], events[-1]["status"], events[-1]["exit_code"]) == ("run_end", "failed", 3)
+
+    def test_nothing_is_written_inside_the_project(self, project):
+        run_runner(project)
+        assert not (project.root / "logs").exists()
 
 
 class TestRunnerAlertsOnEarlyFailure:

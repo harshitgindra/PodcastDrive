@@ -24,9 +24,14 @@ section() { echo -e "\n${BOLD}$*${RESET}\n$(printf '─%.0s' {1..52})"; }
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # --- Ensure logs directory exists ---
-LOG_DIR="${LOG_DIR:-${SCRIPT_DIR}/logs}"
+# Outside the repo so logs never reach git or a SyncStuffs bundle. config.env
+# may override it; that is re-read once config.env is loaded.
+LOG_DIR="${LOG_DIR:-${HOME}/.podcastdrive/logs}"
 mkdir -p "$LOG_DIR"
 export LOG_DIR
+
+# shellcheck disable=SC1091
+source "${SCRIPT_DIR}/scripts/run_log_hooks.sh"
 
 # --- Secret file permissions ---
 # config.env holds AWS keys and cookies.txt holds YouTube session cookies; both
@@ -55,6 +60,9 @@ DIST_LOCK_HELD=false
 LOCK_RENEW_PID=""
 RUNNER_PID=$$
 LEASE_LOST_FLAG="${LOG_DIR}/.lease_lost"
+LOCK_RENEWAL_LOG="${LOG_DIR}/lock_renewal.log"
+# Set where the outcome is known; cleanup falls back to the exit code.
+RUNLOG_STATUS=""
 rm -f "$LEASE_LOST_FLAG"
 
 # A run killed between its start-of-run record and its end-of-run close-out
@@ -83,8 +91,13 @@ path = os.environ["PODCAST_RUN_RECORD"]
 with open(path) as handle:
     record = json.load(handle)
 record["exit_code"] = int(os.environ.get("PODCAST_RUN_EXIT_CODE") or 1)
-save_run_history(record_run_end(record, status="interrupted", errors=1))
+record = record_run_end(record, status="interrupted", errors=1)
+save_run_history(record)
 os.remove(path)
+run_dir = os.environ.get("RUN_DIR", "")
+if run_dir and os.path.isdir(run_dir):
+    with open(os.path.join(run_dir, "run_record.json"), "w") as handle:
+        json.dump(record, handle, indent=2, default=str)
 ' >/dev/null 2>&1 || true
     if [ -f "$RUN_RECORD_FILE" ]; then
         warn "Could not close out the run history record ${RUN_RECORD_FILE} — the next run will overwrite it."
@@ -104,10 +117,17 @@ cleanup() {
     if [ "${DIST_LOCK_HELD:-false}" = true ] && [ -n "${VENV_PYTHON:-}" ] && [ -x "${VENV_PYTHON:-}" ]; then
         PYTHONPATH="${SCRIPT_DIR}/src" "${VENV_PYTHON}" -m distributed_lock release >/dev/null 2>&1 || true
         DIST_LOCK_HELD=false
+        runlog_emit lock action=released
     fi
     rm -f "$LEASE_LOST_FLAG"
     # After the lease release, so a slow S3 write cannot keep peers locked out.
     finalize_interrupted_run "$exit_code"
+    # Last, and bounded: the upload must never hold the lease or change the exit code.
+    runlog_attach "${NOTIFY_RESULTS:-}" notify_results.json
+    if [ -z "$RUNLOG_STATUS" ]; then
+        if [ "$exit_code" -eq 0 ]; then RUNLOG_STATUS=success; else RUNLOG_STATUS=failed; fi
+    fi
+    runlog_finish "$RUNLOG_STATUS" "$exit_code"
 }
 trap cleanup EXIT
 
@@ -119,8 +139,11 @@ on_terminate() {
     trap - INT TERM
     if [ -f "$LEASE_LOST_FLAG" ]; then
         DIST_LOCK_HELD=false   # the lease is someone else's now — do not delete it
-        fail "Distributed lease lost mid-run — another machine may have taken over. Aborting to avoid concurrent writes. See ${LOG_DIR}/lock_renewal.log"
+        RUNLOG_STATUS=lease_lost
+        runlog_emit lock action=lost
+        fail "Distributed lease lost mid-run — another machine may have taken over. Aborting to avoid concurrent writes. See ${LOCK_RENEWAL_LOG}"
     fi
+    RUNLOG_STATUS=interrupted
     fail "Interrupted — aborting."
 }
 trap on_terminate INT TERM
@@ -237,6 +260,11 @@ if [ -f "$CONFIG_FILE" ]; then
 else
     fail "config.env not found — copy config.env.example and fill in your values"
 fi
+# config.env may have moved LOG_DIR. The lock flag and run record keep their
+# earlier paths: they are private to this run, and the traps already know them.
+LOG_DIR="${LOG_DIR/#\~/$HOME}"
+mkdir -p "$LOG_DIR"
+export LOG_DIR
 
 # --- Setup venv (recreate if missing, broken, or built under a different path) ---
 section "2 / 2  Python environment"
@@ -288,6 +316,14 @@ if ! "${VENV_PYTHON}" -c "import yt_dlp, boto3, yaml, certifi" 2>/dev/null; then
 fi
 ok "Python dependencies installed"
 
+# --- Run folder: $LOG_DIR/runs/YYYY/MM/DD/<run-id>/, uploaded when the run ends ---
+RUN_MODE=sync
+[ "$DO_REPROCESS" = true ] && RUN_MODE=reprocess
+[ "$DO_CLEAR_CACHE" = true ] && RUN_MODE=clear_cache
+[ "$DO_RESET" = true ] && RUN_MODE=reset
+[ "$DRY_RUN" = true ] && RUN_MODE="dry_run"
+runlog_start sync "$RUN_MODE"
+
 # Auto-update yt-dlp (YouTube changes download signatures frequently; stale yt-dlp → 403)
 YT_DLP_AGE_DAYS="${YT_DLP_UPDATE_INTERVAL_DAYS:-7}"
 YT_DLP_MARKER="${SCRIPT_DIR}/.venv/.ytdlp_updated"
@@ -303,9 +339,16 @@ COOKIE_MAX_AGE_HOURS="${COOKIE_REFRESH_HOURS:-4}"
 if [ "$(uname)" = "Darwin" ] && [ -f "${SCRIPT_DIR}/refresh_cookies.sh" ]; then
     COOKIES="${SCRIPT_DIR}/cookies.txt"
     if [ ! -f "$COOKIES" ] || [ "$(find "$COOKIES" -mmin "+$((COOKIE_MAX_AGE_HOURS * 60))" 2>/dev/null)" ]; then
-        COOKIE_ERR=$("${SCRIPT_DIR}/refresh_cookies.sh" 2>&1) && ok "Cookies refreshed (>${COOKIE_MAX_AGE_HOURS}h old)" || warn "Cookie refresh failed: check logs/cookies_refresh.log (using existing)"
+        if COOKIE_ERR=$("${SCRIPT_DIR}/refresh_cookies.sh" 2>&1); then
+            ok "Cookies refreshed (>${COOKIE_MAX_AGE_HOURS}h old)"
+            runlog_emit cookie_refresh result=refreshed
+        else
+            warn "Cookie refresh failed (using existing): $(printf '%s\n' "$COOKIE_ERR" | tail -n 1)"
+            runlog_emit cookie_refresh result=failed
+        fi
     else
         ok "Cookies fresh (<${COOKIE_MAX_AGE_HOURS}h old)"
+        runlog_emit cookie_refresh result=fresh
     fi
 fi
 
@@ -340,6 +383,8 @@ export RUNNER="${RUNNER:-${_HOSTNAME}/${TRIGGER:-manual}}"
 # within LOCK_TTL_SECONDS instead of blocking every machine for hours.
 LOCK_TTL_SECONDS="${LOCK_TTL_SECONDS:-1800}"
 LOCK_RENEW_INTERVAL="${LOCK_RENEW_INTERVAL:-300}"
+# Per run, so each run folder carries its own heartbeat history.
+LOCK_RENEWAL_LOG="${RUN_DIR:-$LOG_DIR}/lock_renewal.log"
 
 if [ "$DRY_RUN" = false ]; then
   LOCK_EXIT=0
@@ -347,13 +392,18 @@ if [ "$DRY_RUN" = false ]; then
   if [ "$LOCK_EXIT" -eq 99 ]; then
     warn "Another machine is running PodcastDrive: ${LOCK_OUTPUT#LOCKED:}"
     warn "Skipping this run."
+    RUNLOG_STATUS=lock_conflict
+    runlog_emit lock action=conflict "holder=${LOCK_OUTPUT#LOCKED:}"
     exit 0
   elif [ "$LOCK_EXIT" -ne 0 ]; then
     # Fail closed: without a verified lease a second machine could be writing
     # the same feeds and episodes, so refuse the run instead of guessing.
+    RUNLOG_STATUS=lock_failed
+    runlog_emit lock action=failed "exit_code=${LOCK_EXIT}"
     fail "Could not acquire the distributed lock: ${LOCK_OUTPUT} — refusing to run unprotected."
   fi
   DIST_LOCK_HELD=true
+  runlog_emit lock action=acquired "ttl=${LOCK_TTL_SECONDS}"
 
   # Renew the lease in the background so runs longer than the TTL keep it.
   # If renewal loses the lease, stop this shell immediately: continuing could
@@ -387,13 +437,13 @@ if [ "$DRY_RUN" = false ]; then
       trap stop_heartbeat TERM
       "${VENV_PYTHON}" -m distributed_lock heartbeat \
           --ttl "$LOCK_TTL_SECONDS" --interval "$LOCK_RENEW_INTERVAL" \
-          >>"${LOG_DIR}/lock_renewal.log" 2>&1 &
+          >>"$LOCK_RENEWAL_LOG" 2>&1 &
       heartbeat_pid=$!
       if wait "$heartbeat_pid"; then
           :
       else
           : > "$LEASE_LOST_FLAG"
-          warn "Distributed lock heartbeat failed; stopping this run to avoid concurrent writes. See ${LOG_DIR}/lock_renewal.log"
+          warn "Distributed lock heartbeat failed; stopping this run to avoid concurrent writes. See ${LOCK_RENEWAL_LOG}"
           kill -TERM "$RUNNER_PID" 2>/dev/null || true
           pkill -TERM -P "$RUNNER_PID" 2>/dev/null || true
       fi
@@ -705,6 +755,10 @@ if os.path.exists(record_file):
     record = record_run_end(record, status=status)
     save_run_history(record)
     os.remove(record_file)
+    run_dir = os.environ.get(\"RUN_DIR\", \"\")
+    if run_dir and os.path.isdir(run_dir):
+        with open(os.path.join(run_dir, \"run_record.json\"), \"w\") as f:
+            json.dump(record, f, indent=2, default=str)
 upload_run_log()
 " 2>/dev/null || true
 
@@ -724,6 +778,7 @@ if notify_file and os.path.exists(notify_file):
 fi
 
 # Preserve notification and history writes before signaling a partial run to callers.
+RUNLOG_STATUS="$RUN_STATUS"
 if [ "$RUN_STATUS" != "success" ]; then
     exit 1
 fi
