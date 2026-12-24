@@ -66,9 +66,12 @@ runlog_finish() {
     [ -n "${RUN_DIR:-}" ] && [ -z "${RUNLOG_FINISHED:-}" ] || return 0
     RUNLOG_FINISHED=1
     _runlog_py -m run_events end --status "$1" --exit-code "$2" >/dev/null 2>&1 || true
-    local budget="${RUN_LOGS_PUSH_BUDGET_SECS:-20}"
+    local budget="${RUN_LOGS_PUSH_BUDGET_SECS:-20}" grace="${RUNLOG_PUSH_GRACE_SECS:-15}"
     budget="${budget%%.*}"
-    local limit=$(( ${budget:-20} + ${RUNLOG_PUSH_GRACE_SECS:-15} ))
+    # Arithmetic on a typo would abort the EXIT trap and change the exit code.
+    case "$budget" in ''|*[!0-9]*) budget=20 ;; esac
+    case "$grace" in ''|*[!0-9]*) grace=15 ;; esac
+    local limit=$(( budget + grace ))
     if ! _runlog_bounded_py "$limit" -m run_logs push --log-dir "$LOG_DIR" --run "$RUN_DIR" >/dev/null; then
         echo "  warning: run log upload did not finish; kept locally in ${RUN_DIR} and retried next run" >&2
     fi

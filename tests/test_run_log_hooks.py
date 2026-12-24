@@ -361,3 +361,12 @@ class TestLogsSh:
         result = _run_plain(self._project(tmp_path) / "logs.sh", tmp_path, "nope")
         assert result.returncode == 2
         assert "usage" in result.stderr.lower()
+
+
+def test_a_malformed_budget_cannot_change_the_exit_code(tmp_path):
+    logs = tmp_path / "logs"
+    script = _script(tmp_path, "runlog_start sync\ntrap 'runlog_finish failed 3' EXIT\nexit 3\n")
+    result = _run(script, _env(logs, RUN_LOGS_PUSH_BUDGET_SECS="twenty", RUNLOG_PUSH_GRACE_SECS="x"))
+    assert result.returncode == 3, result.stderr
+    (run_dir,) = _runs(logs)
+    assert _events(run_dir)[-1]["status"] == "failed"
