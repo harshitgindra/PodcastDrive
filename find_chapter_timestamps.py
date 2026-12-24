@@ -43,6 +43,7 @@ _TRANSCRIBE_MAX_SECS = _TRANSCRIBE_MAX_HOURS * 3600  # 27 000 s
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
+
 def _fmt_time(seconds: float) -> str:
     """Convert float seconds → HH:MM:SS.mmm string."""
     h = int(seconds // 3600)
@@ -55,8 +56,11 @@ def _get_audio_duration(path: str) -> float:
     """Return the total duration of *path* in seconds using ffprobe."""
     result = subprocess.run(
         [
-            "ffprobe", "-v", "quiet",
-            "-print_format", "json",
+            "ffprobe",
+            "-v",
+            "quiet",
+            "-print_format",
+            "json",
             "-show_format",
             path,
         ],
@@ -115,19 +119,21 @@ def _transcribe_chunked(mp3_path: str, book_id: str) -> list[dict]:
 
             # Extract the chunk with ffmpeg (stream copy — very fast)
             cmd = [
-                "ffmpeg", "-y",
-                "-i", mp3_path,
-                "-ss", str(chunk_start),
-                "-to", str(chunk_end),
-                "-c", "copy",
+                "ffmpeg",
+                "-y",
+                "-i",
+                mp3_path,
+                "-ss",
+                str(chunk_start),
+                "-to",
+                str(chunk_end),
+                "-c",
+                "copy",
                 tmp_path,
             ]
             proc = subprocess.run(cmd, capture_output=True, text=True)
             if proc.returncode != 0:
-                raise RuntimeError(
-                    f"ffmpeg chunk extraction failed (rc={proc.returncode}): "
-                    f"{proc.stderr[-500:]}"
-                )
+                raise RuntimeError(f"ffmpeg chunk extraction failed (rc={proc.returncode}): {proc.stderr[-500:]}")
 
             print(f"      Transcribing chunk {chunk_idx + 1} (job id: {chunk_id})...")
             chunk_segments = transcribe_audio(tmp_path, chunk_id)
@@ -137,10 +143,7 @@ def _transcribe_chunked(mp3_path: str, book_id: str) -> list[dict]:
                 seg["start"] += chunk_start
                 seg["end"] += chunk_start
             all_segments.extend(chunk_segments)
-            print(
-                f"      Chunk {chunk_idx + 1} done — "
-                f"{len(chunk_segments)} segments"
-            )
+            print(f"      Chunk {chunk_idx + 1} done — {len(chunk_segments)} segments")
 
         finally:
             try:
@@ -171,10 +174,7 @@ def _segments_to_text(segments: list[dict], include_timestamps: bool = True) -> 
 # ── Step 2: Keyword-based chapter detection ───────────────────────────────────
 
 # Roman numerals up to 50 (covers most audiobooks)
-_ROMAN = (
-    "L|XL|XXX|XX|XIX|XVIII|XVII|XVI|XV|XIV|XIII|XII|XI|X|"
-    "IX|VIII|VII|VI|V|IV|III|II|I"
-)
+_ROMAN = "L|XL|XXX|XX|XIX|XVIII|XVII|XVI|XV|XIV|XIII|XII|XI|X|IX|VIII|VII|VI|V|IV|III|II|I"
 
 # Words for numbers 1-30 (spelled out)
 _WORD_NUMS = (
@@ -241,8 +241,7 @@ def keyword_detect_chapters(segments: list[dict]) -> list[dict]:
 # ── Step 3: Bedrock fallback ──────────────────────────────────────────────────
 
 _SYSTEM_PROMPT = (
-    "You are an expert audiobook editor. "
-    "Output ONLY valid JSON. No prose, no markdown, no commentary outside the JSON."
+    "You are an expert audiobook editor. Output ONLY valid JSON. No prose, no markdown, no commentary outside the JSON."
 )
 
 _DETECT_PROMPT = """\
@@ -262,8 +261,8 @@ TRANSCRIPT:
 Return ONLY a JSON array: [{{"title": "...", "start": 123.4}}, ...]
 """
 
-_CHUNK_MAX_CHARS = 80_000   # ~60k words — well within Claude's context
-_CHUNK_OVERLAP_SECS = 120   # 2-minute overlap between chunks
+_CHUNK_MAX_CHARS = 80_000  # ~60k words — well within Claude's context
+_CHUNK_OVERLAP_SECS = 120  # 2-minute overlap between chunks
 
 
 def _bedrock_detect_chapters(transcript_text: str, region: str, model_id: str) -> list[dict]:
@@ -292,11 +291,7 @@ def _bedrock_detect_chapters(transcript_text: str, region: str, model_id: str) -
         return []
 
     data = json.loads(raw[start_idx:end_idx])
-    return [
-        {"title": str(d.get("title", "")).strip(), "start": float(d["start"])}
-        for d in data
-        if "start" in d
-    ]
+    return [{"title": str(d.get("title", "")).strip(), "start": float(d["start"])} for d in data if "start" in d]
 
 
 def _bedrock_detect_chapters_chunked(
@@ -323,10 +318,7 @@ def _bedrock_detect_chapters_chunked(
     chunk_idx = 0
     while chunk_start < total_duration:
         chunk_end = chunk_start + chunk_duration
-        chunk_segs = [
-            s for s in segments
-            if s["start"] >= chunk_start and s["start"] < chunk_end + _CHUNK_OVERLAP_SECS
-        ]
+        chunk_segs = [s for s in segments if s["start"] >= chunk_start and s["start"] < chunk_end + _CHUNK_OVERLAP_SECS]
         if not chunk_segs:
             break
 
@@ -350,6 +342,7 @@ def _bedrock_detect_chapters_chunked(
 
 # ── Step 4: Write CSV ─────────────────────────────────────────────────────────
 
+
 def write_chapters_csv(chapters: list[dict], output_path: str) -> None:
     with open(output_path, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=["title", "start_time"])
@@ -361,12 +354,15 @@ def write_chapters_csv(chapters: list[dict], output_path: str) -> None:
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Detect audiobook chapter timestamps via transcription")
     parser.add_argument("input", help="Input MP3 file")
     parser.add_argument("--output", "-o", default=None, help="Output CSV path (default: <input>_chapters.csv)")
     parser.add_argument("--bedrock-only", action="store_true", help="Skip keyword detection and go straight to Bedrock")
-    parser.add_argument("--save-transcript", action="store_true", help="Save the raw transcript to <input>_transcript.txt")
+    parser.add_argument(
+        "--save-transcript", action="store_true", help="Save the raw transcript to <input>_transcript.txt"
+    )
     args = parser.parse_args()
 
     mp3_path = args.input
@@ -435,7 +431,10 @@ def main() -> None:
         except Exception as exc:
             print(f"\nBedrock call failed: {exc}", file=sys.stderr)
             if args.save_transcript:
-                print(f"The transcript was saved to {Path(mp3_path).stem}_transcript.txt — review it manually.", file=sys.stderr)
+                print(
+                    f"The transcript was saved to {Path(mp3_path).stem}_transcript.txt — review it manually.",
+                    file=sys.stderr,
+                )
             sys.exit(1)
     else:
         print("\n[3/3] Keyword detection sufficient — skipping Bedrock.")
@@ -443,7 +442,7 @@ def main() -> None:
     # ── Step 4: Write CSV ─────────────────────────────────────────────────────
     write_chapters_csv(chapters, output_csv)
     print("\nNext step:")
-    print(f"  python3 split_audiobook.py \"{mp3_path}\" --chapters \"{output_csv}\"")
+    print(f'  python3 split_audiobook.py "{mp3_path}" --chapters "{output_csv}"')
 
 
 if __name__ == "__main__":

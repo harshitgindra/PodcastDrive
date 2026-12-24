@@ -9,6 +9,7 @@ every disagreement with its transcript text for exactly that reason.
 from __future__ import annotations
 
 import statistics
+from functools import partial
 from typing import Any
 
 #: IoU at or above which an episode counts as agreeing / roughly agreeing.
@@ -82,7 +83,7 @@ def compare_ads(bedrock: list[dict], local: list[dict]) -> dict[str, Any]:
         covered = sum(_overlap(seg, other) for other in lo)
         if covered >= SEGMENT_MATCH_SHARE * (seg[1] - seg[0]):
             found += 1
-            best = max(lo, key=lambda other, s=seg: _overlap(s, other))
+            best = max(lo, key=partial(_overlap, seg))
             start_errs.append(abs(seg[0] - best[0]))
             end_errs.append(abs(seg[1] - best[1]))
     supported = sum(

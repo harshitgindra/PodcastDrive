@@ -24,8 +24,11 @@ def probe_chapters(input_file: str) -> list[dict]:
     """Extract embedded chapter markers using ffprobe."""
     result = subprocess.run(
         [
-            "ffprobe", "-v", "quiet",
-            "-print_format", "json",
+            "ffprobe",
+            "-v",
+            "quiet",
+            "-print_format",
+            "json",
             "-show_chapters",
             input_file,
         ],
@@ -39,11 +42,13 @@ def probe_chapters(input_file: str) -> list[dict]:
     data = json.loads(result.stdout)
     chapters = []
     for ch in data.get("chapters", []):
-        chapters.append({
-            "title": ch.get("tags", {}).get("title", f"Chapter {ch['id'] + 1}"),
-            "start": float(ch["start_time"]),
-            "end": float(ch["end_time"]),
-        })
+        chapters.append(
+            {
+                "title": ch.get("tags", {}).get("title", f"Chapter {ch['id'] + 1}"),
+                "start": float(ch["start_time"]),
+                "end": float(ch["end_time"]),
+            }
+        )
     return chapters
 
 
@@ -80,8 +85,11 @@ def get_duration(input_file: str) -> float:
     """Get total duration of audio file in seconds."""
     result = subprocess.run(
         [
-            "ffprobe", "-v", "quiet",
-            "-print_format", "json",
+            "ffprobe",
+            "-v",
+            "quiet",
+            "-print_format",
+            "json",
             "-show_format",
             input_file,
         ],
@@ -101,12 +109,18 @@ def split_chapter(input_file: str, output_path: Path, start: float, end: float):
     """Extract a single chapter using ffmpeg (stream copy, no re-encode)."""
     result = subprocess.run(
         [
-            "ffmpeg", "-y",
-            "-i", input_file,
-            "-ss", str(start),
-            "-to", str(end),
-            "-c", "copy",
-            "-map_chapters", "-1",  # strip chapter markers from individual files
+            "ffmpeg",
+            "-y",
+            "-i",
+            input_file,
+            "-ss",
+            str(start),
+            "-to",
+            str(end),
+            "-c",
+            "copy",
+            "-map_chapters",
+            "-1",  # strip chapter markers from individual files
             str(output_path),
         ],
         capture_output=True,

@@ -75,8 +75,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # suppress noisy library loggers
-for _noisy in ("ad_remover", "ad_evaluator", "downloader", "podcast_downloader",
-               "botocore", "boto3", "urllib3"):
+for _noisy in ("ad_remover", "ad_evaluator", "downloader", "podcast_downloader", "botocore", "boto3", "urllib3"):
     logging.getLogger(_noisy).setLevel(logging.WARNING)
 
 _SSL_CTX = ssl.create_default_context(cafile=certifi.where())
@@ -85,6 +84,7 @@ _SSL_CTX = ssl.create_default_context(cafile=certifi.where())
 # ═════════════════════════════════════════════════════════════════════════════
 # Source resolution
 # ═════════════════════════════════════════════════════════════════════════════
+
 
 def _is_youtube(url: str) -> bool:
     return bool(re.search(r"youtube\.com|youtu\.be", url))
@@ -193,6 +193,7 @@ def resolve_source(source: str) -> tuple[str, str, str, str]:
 # Download
 # ═════════════════════════════════════════════════════════════════════════════
 
+
 def download_episode(
     source_type: str,
     download_url: str,
@@ -214,8 +215,7 @@ def download_episode(
         download_url,
         headers={"User-Agent": "PodcastDrive/1.0"},
     )
-    with urllib.request.urlopen(req, timeout=120, context=_SSL_CTX) as resp, \
-            open(mp3_path, "wb") as f:
+    with urllib.request.urlopen(req, timeout=120, context=_SSL_CTX) as resp, open(mp3_path, "wb") as f:
         while chunk := resp.read(65536):
             f.write(chunk)
     return mp3_path
@@ -224,6 +224,7 @@ def download_episode(
 # ═════════════════════════════════════════════════════════════════════════════
 # Helpers
 # ═════════════════════════════════════════════════════════════════════════════
+
 
 def _fmt(secs: float) -> str:
     """Format seconds as MM:SS."""
@@ -235,16 +236,15 @@ def _fmt(secs: float) -> str:
 # Main
 # ═════════════════════════════════════════════════════════════════════════════
 
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Test the ad cleaner on one episode end-to-end (uses remove_ads())",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
-    parser.add_argument("source",
-        help="YouTube URL / @handle / playlist ID / RSS URL / podcast name")
-    parser.add_argument("--out-dir", default="test_output",
-        help="Output directory (default: ./test_output)")
+    parser.add_argument("source", help="YouTube URL / @handle / playlist ID / RSS URL / podcast name")
+    parser.add_argument("--out-dir", default="test_output", help="Output directory (default: ./test_output)")
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
@@ -312,11 +312,11 @@ def main() -> None:
     total_removed = sum(s["end"] - s["start"] for s in ad_segs)
     print(f"  Detected and removed {len(ad_segs)} ad segment(s) — {total_removed:.0f}s total")
     for i, s in enumerate(ad_segs, 1):
-        mins_s = int(s['start']) // 60
-        secs_s = int(s['start']) % 60
-        mins_e = int(s['end']) // 60
-        secs_e = int(s['end']) % 60
-        print(f"    #{i}: {mins_s:02d}:{secs_s:02d} → {mins_e:02d}:{secs_e:02d}  ({s['end']-s['start']:.0f}s)")
+        mins_s = int(s["start"]) // 60
+        secs_s = int(s["start"]) % 60
+        mins_e = int(s["end"]) // 60
+        secs_e = int(s["end"]) % 60
+        print(f"    #{i}: {mins_s:02d}:{secs_s:02d} → {mins_e:02d}:{secs_e:02d}  ({s['end'] - s['start']:.0f}s)")
 
     if summary:
         print(f"\n  Summary: {summary}")

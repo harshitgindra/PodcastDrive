@@ -77,14 +77,16 @@ def main():
 
     # Exchange code for tokens
     print("Exchanging code for tokens...")
-    token_data = urllib.parse.urlencode({
-        "client_id": args.client_id,
-        "client_secret": args.client_secret,
-        "code": auth_result["code"],
-        "redirect_uri": redirect_uri,
-        "grant_type": "authorization_code",
-        "scope": SCOPES,
-    }).encode()
+    token_data = urllib.parse.urlencode(
+        {
+            "client_id": args.client_id,
+            "client_secret": args.client_secret,
+            "code": auth_result["code"],
+            "redirect_uri": redirect_uri,
+            "grant_type": "authorization_code",
+            "scope": SCOPES,
+        }
+    ).encode()
 
     req = urllib.request.Request(
         f"{AUTHORITY}/token",
@@ -126,16 +128,17 @@ def main():
         owner = "unknown"
         total_gb = used_gb = 0
 
-    print(f"\n{'='*60}")
+    print(f"\n{'=' * 60}")
     print("  SUCCESS! OneDrive OAuth2 tokens obtained.")
-    print(f"{'='*60}")
+    print(f"{'=' * 60}")
     print(f"  Owner:         {owner}")
     print(f"  Storage:       {used_gb:.1f} GB / {total_gb:.1f} GB")
     print(f"  Refresh Token: {refresh_token[:20]}...{refresh_token[-10:]}")
-    print(f"{'='*60}")
+    print(f"{'=' * 60}")
 
     # Auto-update mediasync.env
     import pathlib
+
     env_file = pathlib.Path(__file__).resolve().parent.parent / "mediasync.env"
     if env_file.is_file():
         content = env_file.read_text()

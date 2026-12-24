@@ -96,13 +96,13 @@ def main():
     access_token = data["access_token"]
     uid = data.get("uid", "?")
 
-    print(f"\n{'='*60}")
+    print(f"\n{'=' * 60}")
     print("  SUCCESS! pCloud OAuth2 token obtained.")
-    print(f"{'='*60}")
+    print(f"{'=' * 60}")
     print(f"  User ID:      {uid}")
     print(f"  API host:     {hostname}")
     print(f"  Access Token: {access_token}")
-    print(f"{'='*60}")
+    print(f"{'=' * 60}")
     print("\nAdd this to your mediasync.env:")
     print(f"  MEDIASYNC_PCLOUD_TOKEN={access_token}")
     print("\nThis token does not expire unless you revoke the app.")

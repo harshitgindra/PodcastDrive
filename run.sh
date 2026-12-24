@@ -254,6 +254,7 @@ section "1 / 2  Environment (config.env)"
 CONFIG_FILE="${SCRIPT_DIR}/config.env"
 if [ -f "$CONFIG_FILE" ]; then
     set -a
+    # shellcheck disable=SC1090
     source "$CONFIG_FILE"
     set +a
     ok "config.env loaded"
@@ -275,7 +276,7 @@ elif ! "${SCRIPT_DIR}/.venv/bin/python3" -c "import sys; sys.exit(0)" 2>/dev/nul
     warn "Virtual environment is broken (interpreter not executable) — recreating..."
     rm -rf "${SCRIPT_DIR}/.venv"
     python3 -m venv "${SCRIPT_DIR}/.venv"
-elif ! head -1 "${SCRIPT_DIR}/.venv/bin/pip" 2>/dev/null | grep -qF "${SCRIPT_DIR}"; then
+elif ! grep -qF "${SCRIPT_DIR}" <<<"$(head -1 "${SCRIPT_DIR}/.venv/bin/pip" 2>/dev/null)"; then
     warn "Virtual environment has stale shebangs (built under a different path) — recreating..."
     rm -rf "${SCRIPT_DIR}/.venv"
     python3 -m venv "${SCRIPT_DIR}/.venv"

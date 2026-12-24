@@ -113,7 +113,7 @@ elif ! "$VENV_PYTHON" -c "import sys; sys.exit(0)" 2>/dev/null; then
     warn "Virtual environment is broken — recreating..."
     rm -rf "$VENV"
     python3 -m venv "$VENV"
-elif ! head -1 "$VENV/bin/pip" 2>/dev/null | grep -qF "$SCRIPT_DIR"; then
+elif ! grep -qF "$SCRIPT_DIR" <<<"$(head -1 "$VENV/bin/pip" 2>/dev/null)"; then
     warn "Virtual environment has stale shebangs — recreating..."
     rm -rf "$VENV"
     python3 -m venv "$VENV"
