@@ -52,14 +52,14 @@ def test_guard_rejects_keys_outside_the_service_prefix(s3, tmp_path, key):
     with pytest.raises(PrefixViolation):
         store.get_bytes(key)
     with pytest.raises(PrefixViolation):
-        list(store.list(key))
+        list(store.list_objects(key))
     assert s3.list_objects_v2(Bucket=BUCKET).get("KeyCount", 0) == 0
 
 
 def test_listing_the_service_root_itself_is_allowed(s3):
     store = _store()
     store.put_bytes("logs/svc/h/a.json", b"{}")
-    assert [o["Key"] for o in store.list("logs/svc/")] == ["logs/svc/h/a.json"]
+    assert [o["Key"] for o in store.list_objects("logs/svc/")] == ["logs/svc/h/a.json"]
 
 
 @pytest.mark.parametrize("bad", ["", "a/b", "..", "Logs", "a b"])
@@ -82,7 +82,7 @@ def test_put_get_and_list_round_trip(s3, tmp_path):
     src.write_bytes(b'{"a":1}\n')
     store.put_file("logs/svc/h/2026/12/24/r1/events.jsonl", src, content_type="application/x-ndjson")
     store.put_bytes("logs/svc/h/2026/12/24/r1/manifest.json", b"{}")
-    keys = sorted(o["Key"] for o in store.list("logs/svc/h/"))
+    keys = sorted(o["Key"] for o in store.list_objects("logs/svc/h/"))
     assert keys == ["logs/svc/h/2026/12/24/r1/events.jsonl", "logs/svc/h/2026/12/24/r1/manifest.json"]
     assert store.get_bytes("logs/svc/h/2026/12/24/r1/events.jsonl") == b'{"a":1}\n'
     dest = tmp_path / "out" / "e.jsonl"
@@ -96,7 +96,7 @@ def test_list_paginates(s3):
     store = _store()
     for i in range(1105):
         s3.put_object(Bucket=BUCKET, Key=f"logs/svc/h/{i:05d}", Body=b"")
-    assert len(list(store.list("logs/svc/h/"))) == 1105
+    assert len(list(store.list_objects("logs/svc/h/"))) == 1105
 
 
 def test_list_prefixes_returns_child_folders(s3):

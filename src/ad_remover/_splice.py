@@ -19,6 +19,7 @@ import os
 import subprocess
 import sys
 
+import run_events
 import settings
 from ad_remover._ffmpeg import _ffmpeg_bin, _ffmpeg_timeout, _ffprobe_bin
 from ad_remover._segments import AdSegment, _clamp_ad_segments, _coerce_ad_segment
@@ -306,6 +307,7 @@ def splice_audio(mp3_path: str, ad_segments: list[AdSegment], output_path: str) 
     crash_retries = settings.get("SPLICE_CRASH_RETRIES")
     last_crash: subprocess.CalledProcessError | None = None
     for crash_attempt in range(1, crash_retries + 2):  # 1 initial + N retries
+        run_events.trace_incr("splice_attempts")
         try:
             subprocess.run(
                 cmd,
@@ -339,6 +341,7 @@ def splice_audio(mp3_path: str, ad_segments: list[AdSegment], output_path: str) 
         crash_retries + 1,
         mp3_path,
     )
+    run_events.trace_set("splice_fallback", "concat_demuxer")
     _pkg()._splice_concat_demuxer(mp3_path, keep, output_path)
 
 

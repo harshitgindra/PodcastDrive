@@ -61,8 +61,7 @@ def upload_run_log(
     if not bucket:
         return None
 
-    log_dir = log_dir or settings.log_dir()
-    log_file = Path(log_dir) / "playlist_downloader.log"
+    log_file = (Path(log_dir) if log_dir else settings.log_dir()) / "playlist_downloader.log"
 
     if not log_file.exists():
         logger.debug("No log file found at %s", log_file)

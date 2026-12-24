@@ -113,7 +113,7 @@ class LogStore:
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(self.get_bytes(key))
 
-    def list(self, prefix: str) -> Iterator[dict[str, Any]]:
+    def list_objects(self, prefix: str) -> Iterator[dict[str, Any]]:
         self.guard(prefix, allow_root=True)
         for page in self.client.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=prefix):
             yield from page.get("Contents", [])

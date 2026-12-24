@@ -87,14 +87,17 @@ Environment variables (all optional — sensible defaults provided):
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import subprocess
 import time
+from collections.abc import Callable
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
+import run_events
 import settings
 
 # Pure, dependency-light helpers (no AWS/ffmpeg). Imported first because the
@@ -363,6 +366,47 @@ _OPERATIONAL_ERRORS = (
 )
 
 
+def _records_ad_detection(fn: Callable[..., tuple[str, list[AdSegment], str]]):
+    """Record each call's outcome as one ``ad_detection`` run event."""
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with run_events.trace() as details:
+            result = fn(*args, **kwargs)
+        mp3_path = kwargs.get("mp3_path", args[0] if args else "")
+        _record_ad_detection(mp3_path, result, details)
+        return result
+
+    return wrapper
+
+
+def _record_ad_detection(mp3_path: str, result: tuple[str, list[AdSegment], str], details: dict) -> None:
+    cleaned_path, segments, summary = result
+    error_code = summary if summary in REMOVE_ADS_ERROR_CODES else None
+    removed = cleaned_path != mp3_path
+    if error_code:
+        outcome = "failed"
+    elif removed:
+        outcome = "removed"
+    elif segments:
+        outcome = "dry_run"
+    elif "skipped" in details:
+        outcome = "skipped"
+    else:
+        outcome = "no_ads"
+    run_events.emit(
+        "ad_detection",
+        outcome=outcome,
+        error_code=error_code,
+        source=details.pop("source", "fresh"),
+        segments=len(segments),
+        seconds_detected=round(sum(s["end"] - s["start"] for s in segments), 3),
+        seconds_removed=round(sum(s["end"] - s["start"] for s in segments), 3) if removed else 0,
+        **{k: v for k, v in details.items() if k != "skipped"},
+    )
+
+
+@_records_ad_detection
 def remove_ads(
     mp3_path: str,
     video_id: str,
@@ -415,6 +459,7 @@ def remove_ads(
     """
     if not settings.get("REMOVE_ADS"):
         logger.info("[AdRemover] REMOVE_ADS=false — skipping ad removal for %s", video_id)
+        run_events.trace_set("skipped", True)
         return mp3_path, [], ""
 
     dry_run = settings.get("REMOVE_ADS_DRY_RUN")
@@ -445,6 +490,7 @@ def remove_ads(
         cached_ads = _load_ad_segments_cache(_s3, _bucket, video_id, cache_namespace)
         if cached_ads is not None:
             ad_segments = cached_ads
+            run_events.trace_set("source", "cache")
             # Skip transcription + detection — jump straight to snap + splice
             logger.info("[AdRemover] Using cached ad-segments for %s — skipping Transcribe+Bedrock", video_id)
 

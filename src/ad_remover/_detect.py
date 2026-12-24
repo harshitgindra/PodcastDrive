@@ -106,6 +106,7 @@ def _verify_ad_segment(
         end_idx = raw.rfind("}") + 1
         if start_idx == -1 or end_idx == 0:
             logger.warning("[AdRemover] Verification response had no JSON — keeping segment: %s", raw[:200])
+            run_events.trace_incr("verify_unparsed")
             return True
 
         result = json.loads(raw[start_idx:end_idx])
@@ -125,6 +126,7 @@ def _verify_ad_segment(
                 segment["end"],
                 reason,
             )
+        run_events.trace_incr("verify_confirmed" if is_ad else "verify_rejected")
         return is_ad
 
     except Exception as exc:
@@ -134,6 +136,7 @@ def _verify_ad_segment(
             segment["end"],
             exc,
         )
+        run_events.trace_incr("verify_errors")
         return True
 
 

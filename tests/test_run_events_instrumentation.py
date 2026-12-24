@@ -135,3 +135,74 @@ class TestTranscribeCalls:
         tr.transcribe_audio("/tmp/a.mp3", "ep1")
         (call,) = events(run_dir, "transcribe_call")
         assert call["audio_secs"] == 300.0 and call["window"] == 0
+
+
+class TestAdDetectionOutcome:
+    @pytest.fixture
+    def ar(self, monkeypatch):
+        import sys
+
+        import ad_remover  # noqa: F401
+
+        mod = sys.modules["ad_remover"]
+        for name, value in {
+            "REMOVE_ADS": "true",
+            "TRANSCRIBE_CACHE_ENABLED": "false",
+            "S3_BUCKET": "",
+            "GENERATE_SUMMARIES": "false",
+            "AD_SNAP_TO_SILENCE": "false",
+            "TRIM_MUSIC_INTRO": "false",
+            "TRIM_MUSIC_OUTRO": "false",
+            "REMOVE_ADS_DRY_RUN": "false",
+            "LLM_SHADOW_ENABLED": "false",
+        }.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setattr(mod, "transcribe_audio", lambda *a, **k: _TRANSCRIPT)
+        return mod
+
+    def test_removed_ads_are_summarised(self, run_dir, ar, monkeypatch, tmp_path):
+        def splice(src, segs, out):
+            run_events.trace_incr("splice_attempts")
+
+        monkeypatch.setattr(ar, "detect_ads", lambda *a, **k: [{"start": 10.0, "end": 70.0}])
+        monkeypatch.setattr(ar, "splice_audio", splice)
+        cleaned, ads, _ = ar.remove_ads(str(tmp_path / "a.mp3"), "ep1", str(tmp_path))
+        assert cleaned.endswith("ep1_clean.mp3")
+        (event,) = events(run_dir, "ad_detection")
+        assert event["outcome"] == "removed"
+        assert event["source"] == "fresh"
+        assert event["segments"] == 1
+        assert event["seconds_removed"] == 60.0
+        assert event["splice_attempts"] == 1
+        assert event["error_code"] is None
+
+    def test_failed_stage_reports_its_error_code(self, run_dir, ar, monkeypatch, tmp_path):
+        def boom(*a, **k):
+            raise RuntimeError("bedrock down")
+
+        monkeypatch.setattr(ar, "detect_ads", boom)
+        ar.remove_ads(str(tmp_path / "a.mp3"), "ep1", str(tmp_path))
+        (event,) = events(run_dir, "ad_detection")
+        assert event["outcome"] == "failed"
+        assert event["error_code"] == "DETECT_FAILED"
+        assert event["seconds_removed"] == 0
+
+    def test_no_ads(self, run_dir, ar, monkeypatch, tmp_path):
+        monkeypatch.setattr(ar, "detect_ads", lambda *a, **k: [])
+        ar.remove_ads(str(tmp_path / "a.mp3"), "ep1", str(tmp_path))
+        (event,) = events(run_dir, "ad_detection")
+        assert event["outcome"] == "no_ads"
+
+
+class TestVerifyAndSpliceCounters:
+    def test_verify_outcomes_are_counted(self, monkeypatch):
+        import sys
+
+        import ad_remover  # noqa: F401
+
+        det = sys.modules["ad_remover._detect"]
+        monkeypatch.setattr(sys.modules["ad_remover"], "retry_aws_call", lambda fn, **kw: fn())
+        client = _bedrock_client('"is_ad": false, "reason": "content"}')
+        with run_events.trace() as t:
+            det._verify_ad_segment({"start": 10.0, "end": 110.0}, _TRANSCRIPT, client, "m")
+        assert t == {"verify_rejected": 1}
