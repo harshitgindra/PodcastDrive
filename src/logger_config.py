@@ -159,6 +159,14 @@ def setup_logging(
         file_handler.addFilter(_runner_filter)
         root_logger.addHandler(file_handler)
 
+        run_dir = settings.get("RUN_DIR")
+        if run_dir and os.path.isdir(run_dir):
+            run_handler = logging.FileHandler(os.path.join(run_dir, "run.log"), encoding="utf-8")
+            run_handler.setLevel(numeric_level)
+            run_handler.setFormatter(formatter)
+            run_handler.addFilter(_runner_filter)
+            root_logger.addHandler(run_handler)
+
         logging.getLogger(__name__).info(
             "File logging enabled → %s (rotating daily, keeping %d days, format=%s)",
             log_file,

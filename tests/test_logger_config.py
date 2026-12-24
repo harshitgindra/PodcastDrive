@@ -274,3 +274,43 @@ class TestJsonFormatter:
         output = formatter.format(record)
         doc = json.loads(output)
         assert doc.get("playlist_id") == "PLtest"
+
+
+class TestPerRunLog:
+    def setup_method(self):
+        _remove_non_pytest_handlers()
+
+    def teardown_method(self):
+        _remove_non_pytest_handlers()
+
+    def test_writes_run_log_into_run_dir_when_set(self, tmp_path, monkeypatch):
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        monkeypatch.setenv("RUN_DIR", str(run_dir))
+        root = logging.getLogger()
+        original = root.handlers[:]
+        root.handlers = []
+        try:
+            with patch("logger_config._IS_LAMBDA", False):
+                setup_logging(log_dir=str(tmp_path / "logs"))
+                logging.getLogger("probe").warning("hello per-run")
+            for h in root.handlers:
+                h.flush()
+            assert "hello per-run" in (run_dir / "run.log").read_text()
+            assert "hello per-run" in (tmp_path / "logs" / "playlist_downloader.log").read_text()
+        finally:
+            _remove_non_pytest_handlers()
+            root.handlers.extend(original)
+
+    def test_no_run_log_when_run_dir_missing(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("RUN_DIR", str(tmp_path / "gone"))
+        root = logging.getLogger()
+        original = root.handlers[:]
+        root.handlers = []
+        try:
+            with patch("logger_config._IS_LAMBDA", False):
+                setup_logging(log_dir=str(tmp_path / "logs"))
+            assert not (tmp_path / "gone").exists()
+        finally:
+            _remove_non_pytest_handlers()
+            root.handlers.extend(original)
