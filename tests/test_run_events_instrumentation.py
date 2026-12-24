@@ -206,3 +206,45 @@ class TestVerifyAndSpliceCounters:
         with run_events.trace() as t:
             det._verify_ad_segment({"start": 10.0, "end": 110.0}, _TRANSCRIPT, client, "m")
         assert t == {"verify_rejected": 1}
+
+
+class TestPodcastEpisodeOutcome:
+    @pytest.mark.parametrize(
+        "result, outcome, code",
+        [
+            ({"ok": True, "uploaded": True, "ads_removed": True}, "uploaded", None),
+            (
+                {"ok": True, "uploaded": True, "ad_removal_failed": True, "fail_reason": "SPLICE_FAILED: x"},
+                "uploaded",
+                "SPLICE_FAILED",
+            ),
+            ({"ok": True, "uploaded": False, "held_for_ffmpeg": True, "fail_reason": "FFMPEG_CRASHED: y"}, "held", "FFMPEG_CRASHED"),
+            ({"ok": True, "uploaded": False, "download_validation_failed": True}, "failed", "DOWNLOAD_INVALID"),
+            ({"ok": True, "uploaded": False, "repair_failed": True}, "repair_failed", "REPAIR_FAILED"),
+            ({"ok": True, "uploaded": False, "splice_failed": True}, "failed", "SPLICE_FAILED"),
+            ({"ok": False, "error": TimeoutError("read timed out")}, "failed", "TimeoutError"),
+        ],
+    )
+    def test_outcome_mapping(self, result, outcome, code):
+        import podcast_sync
+
+        fields = podcast_sync._episode_outcome(result)
+        assert fields["outcome"] == outcome
+        assert fields["error_code"] == code
+
+    def test_record_episode_tags_nested_events_and_emits_outcome(self, run_dir):
+        import podcast_sync
+
+        def work():
+            run_events.emit("probe")
+            return {"ok": False, "error": ConnectionResetError("reset by peer")}
+
+        podcast_sync._record_episode("cold-call", "ep9", "megaphone", work)
+        (probe,) = events(run_dir, "probe")
+        assert (probe["podcast"], probe["episode"], probe["cdn"]) == ("cold-call", "ep9", "megaphone")
+        (ep,) = events(run_dir, "episode")
+        assert ep["source"] == "rss"
+        assert ep["outcome"] == "failed" and ep["error_code"] == "ConnectionResetError"
+        assert "reset by peer" in ep["error"]
+        assert ep["podcast"] == "cold-call" and ep["cdn"] == "megaphone"
+        assert "duration_secs" in ep

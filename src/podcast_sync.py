@@ -32,6 +32,7 @@ from datetime import UTC, datetime
 from email.utils import format_datetime
 
 import ad_remover
+import run_events
 import settings
 from ad_remover import FFMPEG_CRASHED, REMOVE_ADS_ERROR_CODES, remove_ads, validate_audio_file
 from config_provider import PodcastConfig
@@ -102,6 +103,54 @@ def detect_cdn(url: str) -> str:
         if re.search(pattern, url, re.IGNORECASE):
             return tag
     return "unknown"
+
+
+def _reason_code(reason: str) -> str | None:
+    head = reason.split(":", 1)[0].strip()
+    return head if re.fullmatch(r"[A-Z][A-Z0-9_]+", head) else None
+
+
+def _episode_outcome(result: dict) -> dict:
+    """Map one ``_process_episode`` result onto the ``episode`` run event's outcome fields."""
+    reason = str(result.get("fail_reason") or "")
+    if not result.get("ok"):
+        exc = result.get("error")
+        return {
+            "outcome": "failed",
+            "error_code": type(exc).__name__ if exc is not None else "UNKNOWN",
+            "error": str(exc)[:300],
+        }
+    if result.get("held_for_ffmpeg"):
+        outcome, code = "held", FFMPEG_CRASHED
+    elif result.get("repair_failed"):
+        outcome, code = "repair_failed", "REPAIR_FAILED"
+    elif result.get("download_validation_failed"):
+        outcome, code = "failed", "DOWNLOAD_INVALID"
+    elif result.get("splice_failed"):
+        outcome, code = "failed", "SPLICE_FAILED"
+    elif result.get("uploaded", True):
+        outcome = "uploaded"
+        code = (_reason_code(reason) or "AD_REMOVAL_FAILED") if result.get("ad_removal_failed") else None
+    else:
+        outcome, code = "failed", "NOT_UPLOADED"
+    fields: dict = {"outcome": outcome, "error_code": code}
+    for key in ("ads_removed", "ad_removal_checked", "ad_removal_failed", "file_size"):
+        if key in result:
+            fields[key] = result[key]
+    if reason:
+        fields["error"] = reason[:300]
+    return fields
+
+
+def _record_episode(slug: str, ep_id: str, cdn: str, work) -> dict:
+    """Run *work* with the episode's tags on every nested run event, then emit its ``episode`` outcome."""
+    started = time.monotonic()
+    with run_events.scope(podcast=slug, episode=ep_id, cdn=cdn):
+        result = work()
+        run_events.emit(
+            "episode", source="rss", duration_secs=round(time.monotonic() - started, 3), **_episode_outcome(result)
+        )
+    return result
 
 
 def _splice_attempts_for_cdn(cdn: str) -> int:
@@ -1018,7 +1067,12 @@ def process_podcast_feed(
         repairs_failed = 0
 
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {pool.submit(_process_episode, ep, ep_id): (ep, ep_id) for ep, ep_id in candidates}
+            futures = {
+                pool.submit(
+                    _record_episode, slug, ep_id, detect_cdn(ep.url), lambda e=ep, i=ep_id: _process_episode(e, i)
+                ): (ep, ep_id)
+                for ep, ep_id in candidates
+            }
             for future in as_completed(futures):
                 result = future.result()
                 if result["ok"] and result.get("uploaded", True):
