@@ -16,6 +16,28 @@ VENV="${SCRIPT_DIR}/.venv"
 # shellcheck disable=SC1091
 source "${SCRIPT_DIR}/scripts/run_log_hooks.sh"
 
+# Run logs go to the same bucket, host folder and keys as run.sh, so they come
+# from PodcastDrive's config.env. Sourced in a subshell around the hook calls
+# only: MediaSync itself never sees those keys, and a stale session token or
+# ~/.aws profile is never paired with them.
+CONFIG_ENV="${SCRIPT_DIR}/config.env"
+with_config_env() {
+    [ -f "$CONFIG_ENV" ] || { "$@"; return; }
+    (
+        set +u
+        set -a
+        # shellcheck disable=SC1090
+        source "$CONFIG_ENV" >/dev/null 2>&1 || true
+        set +a
+        unset AWS_SESSION_TOKEN AWS_SECURITY_TOKEN AWS_PROFILE
+        export AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_CONFIG_FILE=/dev/null
+        "$@"
+    )
+}
+config_env_value() {
+    with_config_env printenv "$1" 2>/dev/null || true
+}
+
 # --- Failure alerting ---
 # mediasync.cli sends a Telegram summary at the end of a *completed* pipeline
 # run, including one where `stats.failed > 0`.  Everything that exits before
@@ -33,7 +55,7 @@ export MEDIASYNC_NOTIFY_SENTINEL="$SUMMARY_SENTINEL"
 on_exit() {
     local rc=$?
     rm -rf "$NOTIFY_DIR"
-    if [ "$rc" -eq 0 ]; then runlog_finish success 0; else runlog_finish failed "$rc"; fi
+    if [ "$rc" -eq 0 ]; then with_config_env runlog_finish success 0; else with_config_env runlog_finish failed "$rc"; fi
 }
 trap on_exit EXIT
 
@@ -102,10 +124,13 @@ export PYTHONPATH="${SCRIPT_DIR}/src${PYTHONPATH:+:$PYTHONPATH}"
 # Herald invokes this with `reply: exit`, which routes stdout/stderr to
 # DEVNULL. Without an on-disk log a failure is undiagnosable after the fact,
 # which is how a real ENOENT failure went unexplained. Tee unconditionally.
+LOG_DIR="${LOG_DIR:-$(config_env_value LOG_DIR)}"
 LOG_DIR="${LOG_DIR:-${HOME}/.podcastdrive/logs}"
 LOG_DIR="${LOG_DIR/#\~/$HOME}"
 mkdir -p "$LOG_DIR"
 export LOG_DIR
+RUN_LOGS_HOST="${RUN_LOGS_HOST:-$(config_env_value RUN_LOGS_HOST)}"
+[ -z "$RUN_LOGS_HOST" ] || export RUN_LOGS_HOST
 VENV_PYTHON="${VENV}/bin/python"
 runlog_start mediasync "$*"
 if [ -n "${RUN_DIR:-}" ]; then

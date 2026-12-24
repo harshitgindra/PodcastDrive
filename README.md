@@ -408,7 +408,7 @@ Cookie refresh: {'fresh': 1}
 
 Each machine that runs PodcastDrive needs:
 
-1. `RUN_LOGS_BUCKET` set in `config.env` (and in `mediasync.env` for MediaSync runs, otherwise those runs are uploaded by the next `run.sh` run on the same machine).
+1. `RUN_LOGS_BUCKET` set in `config.env`. `run_mediasync.sh` reads the run-log settings, `LOG_DIR` and AWS keys from `config.env` too, for the upload only; MediaSync itself never sees those keys. Without a `config.env`, MediaSync runs stay local.
 2. Credentials that can write the log prefix. `run.sh` already exports the `config.env` AWS keys; use `RUN_LOGS_PROFILE` for a separate profile.
 3. A readable host name. The S3 folder is the short hostname; set `RUN_LOGS_HOST` where that is a random string.
 4. Nothing for cron, launchd or EC2: the upload runs inside `run.sh`. Their console output (`launchd.stdout`, cron mail) is not copied into run folders; `run.log` and the events hold the same detail.

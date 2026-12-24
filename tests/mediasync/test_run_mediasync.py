@@ -37,7 +37,11 @@ exit "${FAKE_HERALD_EXIT:-0}"
 
 # The run-log hooks run on the real interpreter, so the run folder is real.
 FAKE_PYTHON = """#!/usr/bin/env bash
+if [ "$2 $3" = "run_logs push" ] && [ -n "${FAKE_PUSH_ENV:-}" ]; then
+    env >"$FAKE_PUSH_ENV"; exit 0
+fi
 case "$2" in run_events|run_logs) exec "{python}" "$@" ;; esac
+if [ -n "${FAKE_MEDIASYNC_ENV:-}" ]; then env >"$FAKE_MEDIASYNC_ENV"; fi
 echo "fake mediasync ran: $*"
 if [ -e "${MEDIASYNC_NOTIFY_SENTINEL:-/nonexistent}" ]; then
     echo "sentinel: present"
@@ -115,6 +119,42 @@ class TestRunnerRecordsTheRun:
         events = [json.loads(line) for line in events_file.read_text().splitlines()]
         assert (events[0]["type"], events[0]["kind"], events[0]["mode"]) == ("run_start", "mediasync", "--dry-run")
         assert (events[-1]["type"], events[-1]["status"], events[-1]["exit_code"]) == ("run_end", "failed", 3)
+
+    def test_upload_uses_config_env_credentials_and_mediasync_never_sees_them(self, project, tmp_path):
+        (project.root / "config.env").write_text(
+            "AWS_ACCESS_KEY_ID=AKIAPCASTSEXAMPLE000\n"
+            "AWS_SECRET_ACCESS_KEY=pcasts-secret\n"
+            "RUN_LOGS_BUCKET=shared-logs\n"
+            "RUN_LOGS_HOST=named-host\n"
+        )
+        push_env, ms_env = tmp_path / "push.env", tmp_path / "mediasync.env.seen"
+        proc, _calls, _log = run_runner(
+            project,
+            env={
+                "FAKE_PUSH_ENV": str(push_env),
+                "FAKE_MEDIASYNC_ENV": str(ms_env),
+                "AWS_SESSION_TOKEN": "stale-session",
+                "AWS_PROFILE": "default",
+            },
+        )
+
+        assert proc.returncode == 0, proc.stderr
+        pushed = dict(line.split("=", 1) for line in push_env.read_text().splitlines() if "=" in line)
+        assert pushed["AWS_ACCESS_KEY_ID"] == "AKIAPCASTSEXAMPLE000"
+        assert pushed["RUN_LOGS_BUCKET"] == "shared-logs"
+        assert "AWS_SESSION_TOKEN" not in pushed, "a session token would be paired with the wrong keys"
+        assert "AWS_PROFILE" not in pushed
+        assert pushed["AWS_SHARED_CREDENTIALS_FILE"] == "/dev/null"
+        seen = ms_env.read_text()
+        assert "AKIAPCASTSEXAMPLE000" not in seen and "pcasts-secret" not in seen
+        (meta,) = (project.root / ".podcastdrive" / "logs" / "runs").rglob("run_meta.json")
+        assert json.loads(meta.read_text())["host"] == "named-host", "S3 folder must match run.sh's host name"
+
+    def test_without_config_env_the_run_stays_local(self, project, tmp_path):
+        push_env = tmp_path / "push.env"
+        proc, _calls, _log = run_runner(project, env={"FAKE_PUSH_ENV": str(push_env)})
+        assert proc.returncode == 0
+        assert not push_env.exists() or "RUN_LOGS_BUCKET=shared" not in push_env.read_text()
 
     def test_nothing_is_written_inside_the_project(self, project):
         run_runner(project)
