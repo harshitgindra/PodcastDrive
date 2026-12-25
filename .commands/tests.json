@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "tests",
+  "title": "Tests",
+  "description": "Run the pytest suite (make test).",
+  "group": "Quality",
+  "run": [
+    "make",
+    "test"
+  ],
+  "timeoutMinutes": 30
+}

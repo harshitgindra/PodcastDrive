@@ -37,6 +37,8 @@ def run_health(tmp_path):
         (("--days", "3", "--json"), "ARGS: -m health_report --days 3 --output json"),
         (("--heal",), "ARGS: -m self_heal --dry-run"),
         (("--apply", "--heal"), "ARGS: -m self_heal"),
+        (("--heal", "--apply", "--dry-run"), "ARGS: -m self_heal --dry-run"),
+        (("--dry-run", "--heal", "--apply"), "ARGS: -m self_heal --dry-run"),
     ],
 )
 def test_options_parse_in_any_order(run_health, args, expected):

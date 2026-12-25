@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "sync",
+  "title": "Podcast sync",
+  "description": "Download new episodes, remove ads and publish them to S3 and the feeds, like the scheduled run. Tick Dry run to preview without downloading, uploading or deleting.",
+  "group": "Sync",
+  "run": [
+    "bash",
+    "run.sh"
+  ],
+  "confirm": "Downloads new episodes, cuts ads with Bedrock and uploads to S3 and the podcast feeds.",
+  "timeoutMinutes": 240,
+  "dryRun": {
+    "args": [
+      "--dry-run"
+    ]
+  },
+  "cancel": {
+    "graceSeconds": 30,
+    "warning": "The run releases its lock on exit; an episode mid-upload is retried next run."
+  },
+  "params": [
+    {
+      "name": "playlist",
+      "type": "string",
+      "label": "Playlist",
+      "placeholder": "all enabled podcasts",
+      "help": "A playlist ID or URL, or @handle. Empty: every enabled podcast in the config."
+    }
+  ]
+}

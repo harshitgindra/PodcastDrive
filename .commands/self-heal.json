@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "self-heal",
+  "title": "Self-heal",
+  "description": "Repair the problems the health report finds. Tick Dry run to list the fixes without applying them.",
+  "group": "Health",
+  "run": [
+    "bash",
+    "health.sh",
+    "--heal",
+    "--apply"
+  ],
+  "confirm": "Applies self-healing fixes to S3 and the feeds.",
+  "timeoutMinutes": 60,
+  "dryRun": {
+    "args": [
+      "--dry-run"
+    ]
+  }
+}

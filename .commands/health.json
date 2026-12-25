@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "health",
+  "title": "Health report",
+  "description": "Summarise recent runs, failures and feed health. Read-only.",
+  "group": "Health",
+  "run": [
+    "bash",
+    "health.sh"
+  ],
+  "timeoutMinutes": 15,
+  "params": [
+    {
+      "name": "days",
+      "type": "number",
+      "flag": "--days",
+      "label": "Days",
+      "integer": true,
+      "min": 1,
+      "placeholder": "7"
+    },
+    {
+      "name": "json",
+      "type": "boolean",
+      "flag": "--json",
+      "label": "JSON instead of markdown"
+    }
+  ]
+}

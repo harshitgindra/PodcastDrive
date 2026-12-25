@@ -5,6 +5,7 @@
 #   ./health.sh --days 14        # health report (last 14 days)
 #   ./health.sh --heal           # run self-healing (dry-run)
 #   ./health.sh --heal --apply   # run self-healing (for real)
+#   --dry-run overrides --apply, so a dashboard can always preview the live command.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -23,6 +24,7 @@ export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-us-west-2}"
 DAYS=7
 HEAL=false
 APPLY=false
+DRY_RUN=false
 OUTPUT="md"
 
 usage() {
@@ -33,6 +35,7 @@ usage() {
   echo "  --json       Output report as JSON instead of markdown"
   echo "  --heal       Run self-healing (dry-run by default)"
   echo "  --apply      Apply self-healing changes (use with --heal)"
+  echo "  --dry-run    Preview self-healing even if --apply is given"
   echo ""
   echo "Examples:"
   echo "  ./health.sh                  # 7-day health report"
@@ -53,6 +56,7 @@ while [ $# -gt 0 ]; do
       ;;
     --heal) HEAL=true; shift ;;
     --apply) APPLY=true; shift ;;
+    --dry-run) DRY_RUN=true; shift ;;
     --json) OUTPUT="json"; shift ;;
     --help|-h) usage; exit 0 ;;
     *)
@@ -64,7 +68,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "$HEAL" = true ]; then
-  if [ "$APPLY" = true ]; then
+  if [ "$APPLY" = true ] && [ "$DRY_RUN" = false ]; then
     echo "=== Running Self-Healing (LIVE) ==="
     "${VENV_PYTHON}" -m self_heal
   else

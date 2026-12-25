@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "lint",
+  "title": "Lint",
+  "description": "Run ruff over src/ and tests/ (make lint).",
+  "group": "Quality",
+  "run": [
+    "make",
+    "lint"
+  ],
+  "timeoutMinutes": 10
+}

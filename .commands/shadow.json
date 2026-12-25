@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "shadow",
+  "title": "LM Studio shadow",
+  "description": "Replay captured ad detections through the local model and refresh shadow/report.md. Writes nothing to S3.",
+  "group": "Health",
+  "run": [
+    "bash",
+    "shadow.sh"
+  ],
+  "timeoutMinutes": 120,
+  "params": [
+    {
+      "name": "action",
+      "type": "enum",
+      "label": "Action",
+      "required": true,
+      "default": "status",
+      "options": [
+        {
+          "value": "status",
+          "label": "Status (count captures)"
+        },
+        {
+          "value": "report",
+          "label": "Rebuild the report"
+        },
+        {
+          "value": "replay",
+          "label": "Replay pending captures"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "mediasync",
+  "title": "MediaSync",
+  "description": "Download the YouTube media queued in Notion to OneDrive/S3. Tick Dry run to preview the pending entries.",
+  "group": "Sync",
+  "run": [
+    "bash",
+    "run_mediasync.sh"
+  ],
+  "confirm": "Downloads every pending Notion entry and uploads it to OneDrive/S3.",
+  "timeoutMinutes": 180,
+  "dryRun": {
+    "args": [
+      "--dry-run"
+    ]
+  },
+  "cancel": {
+    "graceSeconds": 30
+  },
+  "params": [
+    {
+      "name": "verbose",
+      "type": "boolean",
+      "flag": "-v",
+      "label": "Verbose output"
+    }
+  ]
+}
