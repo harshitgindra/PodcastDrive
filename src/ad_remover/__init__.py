@@ -255,6 +255,7 @@ from ad_remover._transcribe import (  # noqa: E402
     _parse_transcribe_windows,  # noqa: F401 - re-exported for callers/tests
     _run_transcribe_job,  # noqa: F401 - re-exported for callers/tests
     transcribe_audio,
+    whole_file_length_limit_applies,  # noqa: F401 - re-exported for sync callers
 )
 
 # ---------------------------------------------------------------------------

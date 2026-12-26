@@ -1760,14 +1760,24 @@ class TestEpisodeRunEvents:
 # ---------------------------------------------------------------------------
 
 
-def _run_playlist(tmp_path, videos, *, existing=(), manifest=None, remove_ads_result=None, env=None):
-    """Run process_playlist over *videos*; returns (result, s3, download mock, emitted episode events)."""
+def _run_playlist(
+    tmp_path, videos, *, existing=(), manifest=None, remove_ads_result=None, env=None, undated_flat=False
+):
+    """Run process_playlist over *videos*; returns (result, s3, download mock, emitted episode events).
+
+    *undated_flat* hides upload dates from the flat playlist listing (as real
+    YouTube flat extraction often does) while full metadata still returns them.
+    """
     by_id = {v.video_id: v for v in videos}
+    dates = {v.video_id: v.upload_date for v in videos}
+    if undated_flat:
+        for v in videos:
+            v.upload_date = None
 
     def _meta(url):
         v = by_id[url.rsplit("=", 1)[-1]]
         return {
-            "upload_date": v.upload_date,
+            "upload_date": dates[v.video_id],
             "description": "",
             "thumbnail": "",
             "duration": v.duration,
@@ -1861,6 +1871,15 @@ class TestTranscribeLimitRepairs:
         )
         assert _downloaded(download) == ["long1"]
 
+    @pytest.mark.parametrize(
+        "env", [{"TRANSCRIBE_MAX_AUDIO_SECS": "0"}, {"AD_TRANSCRIBE_WINDOWS": "0:300"}], ids=["limit-off", "windowed"]
+    )
+    def test_recorded_too_long_failure_is_retried_once_the_limit_no_longer_applies(self, tmp_path, env):
+        video = _make_video("long1", duration=30916)
+        entry = {**self.UNCHECKED, "ad_removal_fail_reason": "TOO_LONG_FOR_TRANSCRIBE"}
+        _, _, download, _ = _run_playlist(tmp_path, [video], existing={"long1"}, manifest={"long1": entry}, env=env)
+        assert _downloaded(download) == ["long1"]
+
     def test_new_long_episode_is_still_published(self, tmp_path):
         video = _make_video("long-new", duration=30916)
         result, s3, download, _ = _run_playlist(
@@ -1917,6 +1936,35 @@ class TestDuplicateTitleSkip:
             manifest={"aaa": dict(unchecked), "bbb": dict(unchecked)},
         )
         assert _downloaded(download) == ["bbb"]
+
+    def test_duplicate_with_a_known_date_is_skipped_before_it_takes_a_download_slot(self, tmp_path):
+        published = self._video("pub", "20261224")
+        older = self._video("dup", "20261223")
+        fresh = self._video("fresh", "20261222", title="Another Topic")
+        _, _, download, episodes = _run_playlist(
+            tmp_path,
+            [published, older, fresh],
+            existing={"pub"},
+            manifest={"pub": {"ads_removed": True}},
+            env={"MAX_DOWNLOADS_PER_RUN": "1"},
+        )
+        assert _downloaded(download) == ["fresh"]
+        assert [e["error_code"] for e in episodes if e["outcome"] == "skipped"] == ["DUPLICATE_TITLE"]
+
+    def test_duplicate_found_only_from_metadata_hands_its_slot_to_the_next_episode(self, tmp_path):
+        """Undated flat entries are only recognised as duplicates in Step 4; the slot must not be lost."""
+        published = self._video("pub", "20261224")
+        older = self._video("dup", "20261223")
+        fresh = self._video("fresh", "20261222", title="Another Topic")
+        _, _, download, _ = _run_playlist(
+            tmp_path,
+            [published, older, fresh],
+            existing={"pub"},
+            manifest={"pub": {"ads_removed": True, "upload_date": "20261224"}},
+            env={"MAX_DOWNLOADS_PER_RUN": "1"},
+            undated_flat=True,
+        )
+        assert _downloaded(download) == ["fresh"]
 
     def test_blank_titles_are_never_deduplicated(self, tmp_path):
         a = self._video("aaa", "20261224", title="  ")

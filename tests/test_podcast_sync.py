@@ -2657,3 +2657,21 @@ class TestRssRunEventsAndLongEpisodes:
         }
         download, _ = self._run(tmp_path, monkeypatch, manifest=manifest, existing={"guid-long"})
         download.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "env", [{"TRANSCRIBE_MAX_AUDIO_SECS": "0"}, {"AD_TRANSCRIBE_WINDOWS": "0:300"}], ids=["limit-off", "windowed"]
+    )
+    def test_recorded_too_long_episode_is_repaired_once_the_limit_no_longer_applies(self, tmp_path, monkeypatch, env):
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        manifest = {
+            "guid-long": {
+                "size": 3,
+                "title": "Long one",
+                "ad_removal_checked": True,
+                "ad_removal_failed": True,
+                "ad_removal_fail_reason": "TOO_LONG_FOR_TRANSCRIBE",
+            }
+        }
+        download, _ = self._run(tmp_path, monkeypatch, manifest=manifest, existing={"guid-long"})
+        download.assert_called_once()

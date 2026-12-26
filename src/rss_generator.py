@@ -414,7 +414,8 @@ def build_episode_metadata(
         # Deduplicate by normalised title to avoid showing the same episode
         # twice when a video is re-uploaded with a new ID.
         normalised_title = entry.title.strip().lower()
-        if normalised_title in seen_titles:
+        # Blank titles say nothing about identity, so they never collapse.
+        if normalised_title and normalised_title in seen_titles:
             logger.warning(
                 "Duplicate title '%s' (video_id=%s) — skipping to avoid duplicate episode in feed",
                 entry.title,

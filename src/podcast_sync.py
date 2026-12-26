@@ -34,7 +34,14 @@ from email.utils import format_datetime
 import ad_remover
 import run_events
 import settings
-from ad_remover import FFMPEG_CRASHED, REMOVE_ADS_ERROR_CODES, TOO_LONG_FOR_TRANSCRIBE, remove_ads, validate_audio_file
+from ad_remover import (
+    FFMPEG_CRASHED,
+    REMOVE_ADS_ERROR_CODES,
+    TOO_LONG_FOR_TRANSCRIBE,
+    remove_ads,
+    validate_audio_file,
+    whole_file_length_limit_applies,
+)
 from config_provider import PodcastConfig
 from episode_object import REVISION_FIELD, published_filename, published_key, published_revision
 from podcast_downloader import (
@@ -144,8 +151,8 @@ def _episode_outcome(result: dict) -> dict:
 
 
 def _rejected_as_too_long(entry: object) -> bool:
-    """A Transcribe length rejection repeats on every retry; such repairs only re-download."""
-    if not isinstance(entry, dict):
+    """A Transcribe length rejection repeats on every retry while the limit still applies."""
+    if not isinstance(entry, dict) or not whole_file_length_limit_applies(entry.get("duration")):
         return False
     return any(
         str(entry.get(field) or "").startswith(TOO_LONG_FOR_TRANSCRIBE)

@@ -740,6 +740,19 @@ class TestBuildEpisodeMetadata:
         assert duplicates == ["aaa"]
         assert unlisted == ["gone"]
 
+    def test_blank_titles_are_not_collapsed_into_one_episode(self):
+        """sync never treats blank titles as duplicates, so the feed must not either."""
+        a, b = self._make_video_entry("aaa"), self._make_video_entry("bbb")
+        a.title, b.title = "  ", ""
+        mock_s3 = MagicMock()
+        mock_s3.get_object_size.return_value = 1024
+        duplicates: list[str] = []
+        result = build_episode_metadata(
+            [a, b], {"aaa", "bbb"}, CLOUDFRONT_BASE, PLAYLIST_ID, mock_s3, duplicate_ids=duplicates
+        )
+        assert sorted(e.video_id for e in result) == ["aaa", "bbb"]
+        assert duplicates == []
+
     def test_omission_does_not_drop_the_sized_episodes(self):
         entries = [self._make_video_entry("v1"), self._make_video_entry("v2")]
         mock_s3 = MagicMock()

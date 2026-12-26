@@ -60,6 +60,27 @@ class AudioTooLongError(RuntimeError):
     """The clip is over ``TRANSCRIBE_MAX_AUDIO_SECS``; AWS would reject the job."""
 
 
+def whole_file_length_limit_applies(duration: float | None = None) -> bool:
+    """True when Transcribe would get the whole file under an active length limit.
+
+    False when ``TRANSCRIBE_MAX_AUDIO_SECS`` is 0, or when ``AD_TRANSCRIBE_WINDOWS``
+    yields at least one window for *duration* (only short clips are sent). With
+    windows set but no known duration, windowed mode is assumed.
+    """
+    if settings.get("TRANSCRIBE_MAX_AUDIO_SECS") <= 0:
+        return False
+    windows_raw = settings.get("AD_TRANSCRIBE_WINDOWS").strip()
+    if not windows_raw:
+        return True
+    try:
+        secs = float(duration or 0)
+    except (TypeError, ValueError):
+        secs = 0.0
+    if secs <= 0:
+        return False
+    return not _parse_transcribe_windows(windows_raw, secs)
+
+
 def _get_audio_duration(mp3_path: str) -> float:
     """Return the duration of *mp3_path* in seconds using ffprobe.
 

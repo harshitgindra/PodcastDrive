@@ -21,6 +21,7 @@ from ad_remover import (
     TOO_LONG_FOR_TRANSCRIBE,
     remove_ads,
     validate_audio_file,
+    whole_file_length_limit_applies,
 )
 from downloader import MediaForbiddenError, download_and_convert
 from episode_object import REVISION_FIELD, published_revision
@@ -50,17 +51,17 @@ def _too_long_to_repair(video, entry: dict | None) -> bool:
 
     Whole-file transcription refuses audio over ``TRANSCRIBE_MAX_AUDIO_SECS``,
     so re-downloading such an episode to retry ad removal is pure waste.
-    Windowed transcription sends short clips and stays retryable. A recorded
+    Windowed transcription sends short clips and stays retryable, as does
+    everything once the limit is 0. While the limit applies, a recorded
     ``TOO_LONG_FOR_TRANSCRIBE`` failure counts even without a known duration.
     """
+    if not whole_file_length_limit_applies(video.duration):
+        return False
     entry = entry if isinstance(entry, dict) else {}
     for field in ("ad_removal_fail_reason", "repair_last_attempt_result"):
         if str(entry.get(field) or "").startswith(TOO_LONG_FOR_TRANSCRIBE):
             return True
-    max_secs = settings.get("TRANSCRIBE_MAX_AUDIO_SECS")
-    if max_secs <= 0 or settings.get("AD_TRANSCRIBE_WINDOWS").strip():
-        return False
-    return bool(video.duration) and video.duration > max_secs
+    return bool(video.duration) and video.duration > settings.get("TRANSCRIBE_MAX_AUDIO_SECS")
 
 
 def process_playlist(
@@ -270,23 +271,45 @@ def process_playlist(
             if recent_repair_ids:
                 logger.info("[Step 3] Recent episodes queued for ad-removal retry: %s", sorted(recent_repair_ids))
 
+        # Over-quota new episodes wait here; one takes the slot of a candidate
+        # that Step 4 finds is a duplicate title once its metadata arrives.
+        spare_candidates = []
+        skipped_duplicate = 0
         for v in eligible_entries:
             is_recent_repair = v.video_id in recent_repair_ids
             if v.video_id in existing_keys and not is_recent_repair:
                 skipped_existing += 1
                 continue
+            if not is_recent_repair and v.upload_date and _feed_drops(v, v.upload_date):
+                skipped_duplicate += 1
+                logger.info(
+                    "[Step 3] Skipping %s — a newer episode titled %r is already in the feed, which would drop this copy",
+                    v.video_id,
+                    v.title,
+                )
+                run_events.push_scope(feed=playlist_id, episode=v.video_id, cdn="youtube")
+                try:
+                    run_events.emit(
+                        "episode", source="youtube", duration_secs=0.0, outcome="skipped", error_code="DUPLICATE_TITLE"
+                    )
+                finally:
+                    run_events.pop_scope()
+                continue
             if not is_recent_repair and new_candidate_count >= max_downloads:
+                spare_candidates.append(v)
                 continue
             candidates.append(v)
             if not is_recent_repair:
                 new_candidate_count += 1
 
         logger.info(
-            "[Step 3] %d candidates to download (skipped %d existing, %d live streams, %d upcoming)",
+            "[Step 3] %d candidates to download (skipped %d existing, %d live streams, %d upcoming, "
+            "%d duplicate titles)",
             len(candidates),
             skipped_existing,
             skipped_no_duration,
             skipped_upcoming,
+            skipped_duplicate,
         )
         for i, c in enumerate(candidates):
             logger.info("[Step 3]   %d. %s (duration=%ss)", i + 1, c.video_id, int(c.duration or 0))
@@ -371,6 +394,10 @@ def process_playlist(
                         video.video_id,
                         video.title,
                     )
+                    if spare_candidates:
+                        replacement = spare_candidates.pop(0)
+                        candidates.append(replacement)
+                        logger.info("[Step 4] Giving its download slot to %s", replacement.video_id)
                     continue
 
                 if dry_run:
