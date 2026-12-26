@@ -567,6 +567,9 @@ def main(argv: list[str] | None = None) -> int:
             except LockRenewError as exc:
                 print(f"LOST:{exc}")
                 return 1
+            # One line per renewal, flushed: stdout is the run's
+            # lock_renewal.log, which stayed empty while the lease was healthy.
+            print(f"renewed {datetime.now(timezone.utc).isoformat(timespec='seconds')}", flush=True)
         return 0
     finally:
         signal.signal(signal.SIGINT, previous_sigint)

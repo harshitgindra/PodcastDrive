@@ -65,6 +65,60 @@ def record_run_end(
     return record
 
 
+def _as_int(value: object) -> int:
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value)
+    return 0
+
+
+def counts_from_notify(path: str) -> dict[str, int]:
+    """Derive the run counters from the per-podcast notify results file.
+
+    Every row in ``runs.jsonl`` used to record zeroes because run.sh finalised
+    the record without counts; the notify file already holds them. A crashed
+    pipeline's entry carries ``error`` and counts as one error. Any problem
+    reading the file yields zeroes: run bookkeeping must never fail a run.
+    """
+    counts = {"podcasts_processed": 0, "episodes_downloaded": 0, "errors": 0}
+    try:
+        with open(path) as fh:
+            entries = json.load(fh)
+    except (OSError, ValueError):
+        return counts
+    if not isinstance(entries, list):
+        return counts
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        counts["podcasts_processed"] += 1
+        counts["episodes_downloaded"] += _as_int(entry.get("new_episodes"))
+        counts["errors"] += _as_int(entry.get("failed")) + (1 if entry.get("error") else 0)
+    return counts
+
+
+def finalize_run_record(record_file: str, *, status: str, notify_file: str, run_dir: str) -> dict | None:
+    """Close the run record written at start, with counters from *notify_file*.
+
+    Saves it to history, copies it into the run folder (when there is one)
+    and removes the local record file. A missing record file is a no-op.
+    """
+    if not os.path.exists(record_file):
+        return None
+    with open(record_file) as fh:
+        record = json.load(fh)
+    record = record_run_end(record, status=status, **counts_from_notify(notify_file))
+    save_run_history(record)
+    os.remove(record_file)
+    if run_dir and os.path.isdir(run_dir):
+        with open(os.path.join(run_dir, "run_record.json"), "w") as fh:
+            json.dump(record, fh, indent=2, default=str)
+    return record
+
+
 def save_run_history(record: dict) -> None:
     """Write a run record to S3.
 

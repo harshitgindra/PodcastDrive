@@ -370,3 +370,75 @@ def test_a_malformed_budget_cannot_change_the_exit_code(tmp_path):
     assert result.returncode == 3, result.stderr
     (run_dir,) = _runs(logs)
     assert _events(run_dir)[-1]["status"] == "failed"
+
+
+# ---------------------------------------------------------------------------
+# Runner identification: launchd runs are "schedule", not "manual"
+# ---------------------------------------------------------------------------
+
+RUNNER_BLOCK = ("# --- Runner identification ---", 'export RUNNER="${RUNNER:-')
+
+
+def _runner_for(tmp_path: Path, **env_overrides) -> str:
+    script = tmp_path / "runner.sh"
+    script.write_text(
+        "#!/bin/bash\nset -euo pipefail\nhostname() { echo testhost; }\n" + _block(RUNNER_BLOCK) + 'echo "$RUNNER|${TRIGGER:-}"\n',
+        encoding="utf-8",
+    )
+    env = {k: v for k, v in os.environ.items() if k not in ("RUNNER", "TRIGGER", "XPC_SERVICE_NAME")}
+    env.update(env_overrides)
+    result = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=10, env=env)
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+class TestRunnerTrigger:
+    def test_launchd_job_label_means_schedule(self, tmp_path):
+        assert _runner_for(tmp_path, XPC_SERVICE_NAME="com.hgindra.podcastdrive") == "testhost/schedule|schedule"
+
+    @pytest.mark.parametrize("xpc", ["", "0", "application.com.googlecode.iterm2.12345.67890"])
+    def test_interactive_shells_stay_manual(self, tmp_path, xpc):
+        assert _runner_for(tmp_path, XPC_SERVICE_NAME=xpc) == "testhost/manual|"
+
+    def test_explicit_trigger_wins(self, tmp_path):
+        assert _runner_for(tmp_path, XPC_SERVICE_NAME="com.x.y", TRIGGER="webhook") == "testhost/webhook|webhook"
+
+
+# ---------------------------------------------------------------------------
+# Cookie refresh failure carries its reason
+# ---------------------------------------------------------------------------
+
+COOKIE_BLOCK = ("# Auto-refresh cookies if stale", 'runlog_emit cookie_refresh result=fresh')
+
+
+class TestCookieRefreshReason:
+    def test_failed_refresh_records_the_last_error_line(self, tmp_path):
+        stub = tmp_path / "refresh_stub.sh"
+        stub.write_text("#!/bin/bash\necho 'step one ok'\necho 'Keychain access denied: Chrome Safe Storage' >&2\nexit 3\n")
+        stub.chmod(0o755)
+        block = _block(COOKIE_BLOCK)
+        tail = RUN_SH_TEXT[RUN_SH_TEXT.index(block) + len(block) :]
+        block += tail[: tail.index("fi\nfi\n") + 6]
+        block = block.replace('"${SCRIPT_DIR}/refresh_cookies.sh"', f'"{stub}"').replace(
+            '"${SCRIPT_DIR}/cookies.txt"', f'"{tmp_path}/missing_cookies.txt"'
+        )
+        block = block.replace('[ -f "{}" ]'.format(stub), "true")
+        body = "uname() { echo Darwin; }\n" + block
+        script = _run_sh_harness(tmp_path, body + "RUNLOG_STATUS=success\n", python=sys.executable)
+        result = _run(script, _env(tmp_path / "logs"))
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        (run_dir,) = _runs(tmp_path / "logs")
+        (event,) = [e for e in _events(run_dir) if e["type"] == "cookie_refresh"]
+        assert event["result"] == "failed"
+        assert event["reason"] == "Keychain access denied: Chrome Safe Storage"
+
+
+# ---------------------------------------------------------------------------
+# End-of-run record carries real counters
+# ---------------------------------------------------------------------------
+
+
+def test_run_end_block_finalizes_with_notify_counts():
+    end = RUN_SH_TEXT[RUN_SH_TEXT.index("# --- Record run end + upload logs to S3 ---") :]
+    assert "finalize_run_record(" in end[: end.index("upload_run_log()")]

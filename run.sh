@@ -344,8 +344,9 @@ if [ "$(uname)" = "Darwin" ] && [ -f "${SCRIPT_DIR}/refresh_cookies.sh" ]; then
             ok "Cookies refreshed (>${COOKIE_MAX_AGE_HOURS}h old)"
             runlog_emit cookie_refresh result=refreshed
         else
-            warn "Cookie refresh failed (using existing): $(printf '%s\n' "$COOKIE_ERR" | tail -n 1)"
-            runlog_emit cookie_refresh result=failed
+            COOKIE_REASON=$(printf '%s\n' "$COOKIE_ERR" | tail -n 1 | cut -c1-200)
+            warn "Cookie refresh failed (using existing): ${COOKIE_REASON}"
+            runlog_emit cookie_refresh result=failed "reason=${COOKIE_REASON}"
         fi
     else
         ok "Cookies fresh (<${COOKIE_MAX_AGE_HOURS}h old)"
@@ -374,7 +375,14 @@ export PYTHONPATH="${SCRIPT_DIR}/src${PYTHONPATH:+:$PYTHONPATH}"
 
 # --- Runner identification ---
 # Auto-detect: hostname + trigger source (schedule/manual)
-# TRIGGER can be set by the launchd/cron wrapper; defaults to "manual"
+# TRIGGER can be set by the launchd/cron wrapper; defaults to "manual".
+# Without it, a launchd job is recognised by XPC_SERVICE_NAME: launchd sets it
+# to the job label, while Terminal leaves "0" and GUI terminals (iTerm, VS
+# Code) set "application.<bundle id>...". Every run logged as manual before.
+if [ -z "${TRIGGER:-}" ] && [ -n "${XPC_SERVICE_NAME:-}" ] && [ "${XPC_SERVICE_NAME}" != "0" ] \
+    && [ "${XPC_SERVICE_NAME#application.}" = "${XPC_SERVICE_NAME}" ]; then
+    export TRIGGER=schedule
+fi
 _HOSTNAME=$(hostname -s 2>/dev/null || echo "unknown")
 export RUNNER="${RUNNER:-${_HOSTNAME}/${TRIGGER:-manual}}"
 
@@ -745,21 +753,15 @@ echo "  Timestamp: $(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 # --- Record run end + upload logs to S3 ---
 if [ "$DRY_RUN" = false ]; then
   PODCAST_RUN_STATUS="$RUN_STATUS" PODCAST_RUN_RECORD="$RUN_RECORD_FILE" "${VENV_PYTHON}" -c "
-import json, os
-from run_history import record_run_end, save_run_history
+import os
+from run_history import finalize_run_record
 from log_uploader import upload_run_log
-record_file = os.environ[\"PODCAST_RUN_RECORD\"]
-if os.path.exists(record_file):
-    with open(record_file) as f:
-        record = json.load(f)
-    status = os.environ.get(\"PODCAST_RUN_STATUS\", \"success\")
-    record = record_run_end(record, status=status)
-    save_run_history(record)
-    os.remove(record_file)
-    run_dir = os.environ.get(\"RUN_DIR\", \"\")
-    if run_dir and os.path.isdir(run_dir):
-        with open(os.path.join(run_dir, \"run_record.json\"), \"w\") as f:
-            json.dump(record, f, indent=2, default=str)
+finalize_run_record(
+    os.environ[\"PODCAST_RUN_RECORD\"],
+    status=os.environ.get(\"PODCAST_RUN_STATUS\", \"success\"),
+    notify_file=os.environ.get(\"NOTIFY_RESULTS\", \"\"),
+    run_dir=os.environ.get(\"RUN_DIR\", \"\"),
+)
 upload_run_log()
 " 2>/dev/null || true
 

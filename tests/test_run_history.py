@@ -222,3 +222,101 @@ class TestSaveRunHistory:
         parsed = [json.loads(l) for l in lines]
         ids_in_order = [p["run_id"] for p in parsed]
         assert ids_in_order == [r["run_id"] for r in records]
+
+
+# ---------------------------------------------------------------------------
+# counts_from_notify — run counters derived from the per-podcast notify file
+# ---------------------------------------------------------------------------
+
+
+class TestCountsFromNotify:
+    def test_sums_podcasts_episodes_and_failures(self, tmp_path):
+        from run_history import counts_from_notify
+
+        path = tmp_path / "notify.json"
+        path.write_text(
+            json.dumps(
+                [
+                    {"name": "A", "new_episodes": 2, "failed": 1},
+                    {"name": "B", "new_episodes": 0, "failed": 0},
+                    {"name": "C", "new_episodes": 3, "failed": 0},
+                ]
+            )
+        )
+        assert counts_from_notify(str(path)) == {
+            "podcasts_processed": 3,
+            "episodes_downloaded": 5,
+            "errors": 1,
+        }
+
+    def test_crashed_pipeline_entry_counts_as_an_error(self, tmp_path):
+        from run_history import counts_from_notify
+
+        path = tmp_path / "notify.json"
+        path.write_text(json.dumps([{"name": "A", "new_episodes": 0, "failed": 0, "error": "boom"}]))
+        assert counts_from_notify(str(path))["errors"] == 1
+
+    @pytest.mark.parametrize("content", [None, "", "not json", "{}", '[1, "x", null]'])
+    def test_missing_or_malformed_file_gives_zeroes(self, tmp_path, content):
+        from run_history import counts_from_notify
+
+        path = tmp_path / "notify.json"
+        if content is not None:
+            path.write_text(content)
+        assert counts_from_notify(str(path)) == {
+            "podcasts_processed": 0,
+            "episodes_downloaded": 0,
+            "errors": 0,
+        }
+
+    def test_non_numeric_counts_are_ignored(self, tmp_path):
+        from run_history import counts_from_notify
+
+        path = tmp_path / "notify.json"
+        path.write_text(json.dumps([{"name": "A", "new_episodes": "two", "failed": None}]))
+        assert counts_from_notify(str(path)) == {
+            "podcasts_processed": 1,
+            "episodes_downloaded": 0,
+            "errors": 0,
+        }
+
+
+class TestFinalizeRunRecord:
+    def _setup(self, tmp_path, notify):
+        from run_history import record_run_start
+
+        record_file = tmp_path / "record.json"
+        record_file.write_text(json.dumps(record_run_start()))
+        notify_file = tmp_path / "notify.json"
+        notify_file.write_text(json.dumps(notify))
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        return record_file, notify_file, run_dir
+
+    def test_counts_saved_record_file_removed_and_copied_to_run_dir(self, tmp_path):
+        from run_history import finalize_run_record
+
+        record_file, notify_file, run_dir = self._setup(
+            tmp_path, [{"name": "A", "new_episodes": 4, "failed": 2}, {"name": "B", "new_episodes": 1, "failed": 0}]
+        )
+        with patch("run_history.save_run_history") as save:
+            record = finalize_run_record(
+                str(record_file), status="partial", notify_file=str(notify_file), run_dir=str(run_dir)
+            )
+        assert record is not None
+        assert (record["status"], record["podcasts_processed"], record["episodes_downloaded"], record["errors"]) == (
+            "partial",
+            2,
+            5,
+            2,
+        )
+        save.assert_called_once_with(record)
+        assert not record_file.exists()
+        assert json.loads((run_dir / "run_record.json").read_text())["episodes_downloaded"] == 5
+
+    def test_missing_record_file_is_a_noop(self, tmp_path):
+        from run_history import finalize_run_record
+
+        with patch("run_history.save_run_history") as save:
+            assert finalize_run_record(str(tmp_path / "nope.json"), status="success", notify_file="", run_dir="") is None
+        save.assert_not_called()
