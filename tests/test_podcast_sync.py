@@ -2601,3 +2601,59 @@ class TestReconcileRotatedSpliceRetries:
         assert "re-issued the GUID" in caplog.text
         assert "old-id" in caplog.text
         assert "new-id" in caplog.text
+
+
+class TestRssRunEventsAndLongEpisodes:
+    def _run(self, tmp_path, monkeypatch, manifest, existing):
+        monkeypatch.setenv("REMOVE_ADS", "true")
+        monkeypatch.setenv("REMOVE_ADS_DRY_RUN", "false")
+        import run_events
+
+        emitted = []
+        real_tags = run_events._scope_tags
+        monkeypatch.setattr(run_events, "emit", lambda t, **f: emitted.append({"type": t, **real_tags(), **f}))
+        podcast = _make_podcast(max_downloads=1)
+        ep = _make_episode_meta("guid-long", "Long one")
+        original = tmp_path / "long.mp3"
+        original.write_bytes(b"ID3")
+        with (
+            patch("podcast_sync.is_apple_podcasts_url", return_value=False),
+            patch("podcast_sync.fetch_feed_xml", return_value=b"<rss/>"),
+            patch("podcast_sync.parse_episodes", return_value=[ep]),
+            patch("podcast_sync.episode_id_from_guid", side_effect=lambda guid: guid),
+            patch("podcast_sync.S3Manager") as MockS3,
+            patch("podcast_sync.download_episode", return_value=str(original)) as download,
+            patch("podcast_sync.remove_ads", return_value=(str(original), [], "")),
+        ):
+            s3 = MockS3.return_value
+            s3.list_existing_episodes.return_value = existing
+            s3.load_manifest.return_value = manifest
+            with run_events.scope(podcast="Long Pod"):
+                process_podcast_feed(podcast, dry_run=False)
+        return download, [e for e in emitted if e["type"] == "episode"]
+
+    def test_episode_events_carry_the_podcast_name(self, tmp_path, monkeypatch):
+        _, episodes = self._run(tmp_path, monkeypatch, manifest={}, existing=set())
+        (event,) = episodes
+        assert event["podcast"] == "Long Pod"
+        assert event["episode"] == "guid-long"
+
+    @pytest.mark.parametrize(
+        "field, value",
+        [
+            ("ad_removal_fail_reason", "TOO_LONG_FOR_TRANSCRIBE: 0 ad segment(s) detected"),
+            ("repair_last_attempt_result", "TOO_LONG_FOR_TRANSCRIBE: 0 ad segment(s) detected"),
+        ],
+    )
+    def test_recorded_too_long_episode_is_not_redownloaded_as_a_repair(self, tmp_path, monkeypatch, field, value):
+        manifest = {
+            "guid-long": {
+                "size": 3,
+                "title": "Long one",
+                "ad_removal_checked": True,
+                "ad_removal_failed": True,
+                field: value,
+            }
+        }
+        download, _ = self._run(tmp_path, monkeypatch, manifest=manifest, existing={"guid-long"})
+        download.assert_not_called()

@@ -20,6 +20,7 @@ import os
 from datetime import UTC, datetime
 from typing import Any
 
+import run_events
 import settings
 
 logger = logging.getLogger(__name__)
@@ -260,6 +261,7 @@ def evaluate_ad_removal(
         segments = transcribe_audio(cleaned_mp3, f"eval-{episode_id}")
     except Exception as exc:
         logger.warning("[AdEvaluator] Transcription of cleaned file failed for %s: %s", episode_id, exc)
+        run_events.emit("ad_eval", episode=episode_id, podcast_slug=slug, result="skipped", error=str(exc))
         return {"skipped": True, "error": str(exc)}
 
     # --- Step 2: Detect residual ads ---
@@ -267,6 +269,7 @@ def evaluate_ad_removal(
         residual_segments = detect_ads(segments)
     except Exception as exc:
         logger.warning("[AdEvaluator] Ad detection on cleaned file failed for %s: %s", episode_id, exc)
+        run_events.emit("ad_eval", episode=episode_id, podcast_slug=slug, result="skipped", error=str(exc))
         return {"skipped": True, "error": str(exc)}
 
     # Fix #1: translate residual timestamps from cleaned-file space to original-file
@@ -311,6 +314,16 @@ def evaluate_ad_removal(
         "residual_seconds": round(residual_secs, 2),
         "proposals": proposals,
     }
+
+    run_events.emit(
+        "ad_eval",
+        episode=episode_id,
+        podcast_slug=slug,
+        result=result,
+        residuals=len(residual_segments),
+        residual_secs=report["residual_seconds"],
+        removed_secs=report["total_removed_seconds"],
+    )
 
     # --- Step 4: Write report ---
     try:

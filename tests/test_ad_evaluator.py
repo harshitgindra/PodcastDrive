@@ -643,3 +643,39 @@ class TestEvaluateAdRemovalReportsDir:
 
         assert (explicit_dir / "my-podcast" / "ep001_eval.json").exists()
         assert not (tmp_path / "env_reports").exists()
+
+
+class TestAdEvalEvent:
+    """The eval pass spent 845 audio-minutes with its verdicts only in log text."""
+
+    def test_emits_ad_eval_event_with_result_and_residuals(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("EVALUATE_AD_REMOVAL", "true")
+        residual = [{"start": 10.0, "end": 25.5, "confidence": 0.9}]
+        with (
+            patch("ad_remover.transcribe_audio", return_value=[{"start": 0, "end": 30, "text": "buy now"}]),
+            patch("ad_remover.detect_ads", return_value=residual),
+            patch("run_events.emit") as emit,
+        ):
+            report = evaluate_ad_removal("fake.mp3", "ep001", "my-podcast", reports_dir=str(tmp_path))
+
+        emit.assert_called_once_with(
+            "ad_eval",
+            episode="ep001",
+            podcast_slug="my-podcast",
+            result=report["result"],
+            residuals=1,
+            residual_secs=15.5,
+            removed_secs=0.0,
+        )
+
+    def test_transcribe_failure_emits_skipped_event_with_reason(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("EVALUATE_AD_REMOVAL", "true")
+        with (
+            patch("ad_remover.transcribe_audio", side_effect=RuntimeError("audio too long")),
+            patch("run_events.emit") as emit,
+        ):
+            evaluate_ad_removal("fake.mp3", "ep001", "my-podcast", reports_dir=str(tmp_path))
+
+        emit.assert_called_once_with(
+            "ad_eval", episode="ep001", podcast_slug="my-podcast", result="skipped", error="audio too long"
+        )

@@ -202,6 +202,7 @@ cp config.env.example config.env
 | `BEDROCK_DETECT_MODEL_ID` | | *(same as `BEDROCK_MODEL_ID`)* | Bedrock model ID for **first-pass detection** across all transcript chunks. Set a different model here (e.g. a cheaper one for detection, a stronger one in `BEDROCK_MODEL_ID` for verification) to tune the cost/accuracy split |
 | `TRANSCRIBE_POLL_INTERVAL` | | `10` | Seconds between Transcribe job status polls |
 | `TRANSCRIBE_MAX_WAIT` | | `3600` | Max seconds to wait for a Transcribe job before giving up |
+| `TRANSCRIBE_MAX_AUDIO_SECS` | | `28800` | Longest audio sent to Transcribe (AWS limit is 8h); longer episodes publish without ad removal and are not retried. `0` disables |
 | `TRANSCRIBE_CACHE_ENABLED` | | `true` | Reuse transcripts cached in S3 instead of paying to transcribe again |
 | `TRANSCRIBE_CACHE_PREFIX` | | `transcribe-cache` | S3 key prefix for cached transcripts |
 | `MIN_AD_SEGMENT_SECS` | | `5` | Discard detected ad segments shorter than this (likely a detection artefact) |

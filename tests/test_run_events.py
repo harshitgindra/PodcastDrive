@@ -281,3 +281,20 @@ def test_run_events_imports_only_the_stdlib_and_settings():
     )
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == ""
+
+
+def test_carry_scope_brings_the_callers_tags_into_a_worker_thread(run_dir):
+    """RSS episode events showed podcast=null: the pool's threads never saw the orchestrator's scope."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def work(n):
+        with run_events.scope(episode=f"e{n}"):
+            run_events.emit("probe", where=f"worker{n}")
+        return run_events._scope_tags()
+
+    with run_events.scope(podcast="cold-call"), ThreadPoolExecutor(max_workers=2) as pool:
+        leftovers = list(pool.map(run_events.carry_scope(work), [1, 2]))
+    by_where = {e["where"]: e for e in _events(run_dir) if e["type"] == "probe"}
+    assert (by_where["worker1"]["podcast"], by_where["worker1"]["episode"]) == ("cold-call", "e1")
+    assert by_where["worker2"]["podcast"] == "cold-call"
+    assert leftovers == [{"podcast": "cold-call"}] * 2

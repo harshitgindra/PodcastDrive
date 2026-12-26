@@ -316,6 +316,12 @@ SECTIONS: Final[tuple[tuple[str, tuple[Setting, ...]], ...]] = (
             _s("TRANSCRIBE_LANGUAGE_CODE", "en-US", "BCP-47 language code for AWS Transcribe."),
             _i("TRANSCRIBE_POLL_INTERVAL", 10, "Seconds between Transcribe job status polls."),
             _i("TRANSCRIBE_MAX_WAIT", 3600, "Seconds to wait for a Transcribe job before giving up."),
+            _i(
+                "TRANSCRIBE_MAX_AUDIO_SECS",
+                28800,
+                "Longest audio sent to AWS Transcribe, in seconds; AWS rejects anything over 8 hours. "
+                "Longer episodes are published without ad removal and not retried. 0 disables the check.",
+            ),
             _b(
                 "TRANSCRIBE_CACHE_ENABLED",
                 True,

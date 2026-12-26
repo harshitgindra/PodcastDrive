@@ -717,6 +717,29 @@ class TestBuildEpisodeMetadata:
         assert result == []
         assert omitted == ["v1"]
 
+    def test_dropped_duplicates_and_unlisted_keys_are_reported(self):
+        """The feed!=S3 MISMATCH warning gave no reason; these collectors supply it."""
+        a, b = self._make_video_entry("aaa"), self._make_video_entry("bbb")
+        a.title = b.title = "Same Debate"
+        mock_s3 = MagicMock()
+        mock_s3.get_object_size.return_value = 1024
+
+        duplicates: list[str] = []
+        unlisted: list[str] = []
+        result = build_episode_metadata(
+            [a, b],
+            {"aaa", "bbb", "gone"},
+            CLOUDFRONT_BASE,
+            PLAYLIST_ID,
+            mock_s3,
+            duplicate_ids=duplicates,
+            unlisted_ids=unlisted,
+        )
+
+        assert [e.video_id for e in result] == ["bbb"]
+        assert duplicates == ["aaa"]
+        assert unlisted == ["gone"]
+
     def test_omission_does_not_drop_the_sized_episodes(self):
         entries = [self._make_video_entry("v1"), self._make_video_entry("v2")]
         mock_s3 = MagicMock()

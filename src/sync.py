@@ -15,7 +15,13 @@ from typing import TypedDict
 import ad_remover
 import run_events
 import settings
-from ad_remover import FFMPEG_CRASHED, REMOVE_ADS_ERROR_CODES, remove_ads, validate_audio_file
+from ad_remover import (
+    FFMPEG_CRASHED,
+    REMOVE_ADS_ERROR_CODES,
+    TOO_LONG_FOR_TRANSCRIBE,
+    remove_ads,
+    validate_audio_file,
+)
 from downloader import MediaForbiddenError, download_and_convert
 from episode_object import REVISION_FIELD, published_revision
 from extractor import BotDetectedError, ExtractionError, extract_playlist, extract_video_metadata
@@ -32,6 +38,29 @@ class ReconcileReport(TypedDict):
     manifest_saved: bool
     feed_failed: bool
     omitted_ids: list[str]
+
+
+def _title_key(title: str | None) -> str:
+    """The normalised title ``build_episode_metadata`` deduplicates the feed on."""
+    return (title or "").strip().lower()
+
+
+def _too_long_to_repair(video, entry: dict | None) -> bool:
+    """True when a repair could only repeat a Transcribe rejection for length.
+
+    Whole-file transcription refuses audio over ``TRANSCRIBE_MAX_AUDIO_SECS``,
+    so re-downloading such an episode to retry ad removal is pure waste.
+    Windowed transcription sends short clips and stays retryable. A recorded
+    ``TOO_LONG_FOR_TRANSCRIBE`` failure counts even without a known duration.
+    """
+    entry = entry if isinstance(entry, dict) else {}
+    for field in ("ad_removal_fail_reason", "repair_last_attempt_result"):
+        if str(entry.get(field) or "").startswith(TOO_LONG_FOR_TRANSCRIBE):
+            return True
+    max_secs = settings.get("TRANSCRIBE_MAX_AUDIO_SECS")
+    if max_secs <= 0 or settings.get("AD_TRANSCRIBE_WINDOWS").strip():
+        return False
+    return bool(video.duration) and video.duration > max_secs
 
 
 def process_playlist(
@@ -148,6 +177,29 @@ def process_playlist(
         skipped_no_duration = 0
         skipped_upcoming = 0
 
+        # The feed keeps one episode per normalised title: the highest
+        # (upload_date, video_id). A copy that loses that comparison is dropped
+        # from the feed, so downloading or repairing it is wasted work.
+        feed_title_winner: dict[str, tuple[str, str]] = {}
+
+        def _manifest_date(video_id: str) -> str:
+            entry = manifest.get(video_id)
+            return str(entry.get("upload_date") or "") if isinstance(entry, dict) else ""
+
+        def _claim_title(video, upload_date: str) -> None:
+            key = _title_key(video.title)
+            if key:
+                rank = (upload_date or "", video.video_id)
+                feed_title_winner[key] = max(feed_title_winner.get(key, rank), rank)
+
+        def _feed_drops(video, upload_date: str) -> bool:
+            key = _title_key(video.title)
+            return bool(key) and feed_title_winner.get(key, ("", "")) > (upload_date or "", video.video_id)
+
+        for v in video_entries:
+            if v.video_id in existing_keys:
+                _claim_title(v, v.upload_date or _manifest_date(v.video_id))
+
         _SKIP_STATUSES = {"is_upcoming", "is_live"}
         eligible_entries = []
         for v in video_entries:
@@ -189,6 +241,31 @@ def process_playlist(
                     )
                 )
             ]
+            too_long = [
+                v
+                for v in recent_published
+                if v.video_id in unchecked_ids and _too_long_to_repair(v, manifest.get(v.video_id))
+            ]
+            if too_long:
+                logger.info(
+                    "[Step 3] Not retrying ad removal for %d episode(s) over the %ss Transcribe limit: %s",
+                    len(too_long),
+                    settings.get("TRANSCRIBE_MAX_AUDIO_SECS"),
+                    ", ".join(f"{v.video_id} ({int(v.duration or 0)}s)" for v in too_long),
+                )
+            feed_dropped = [
+                v
+                for v in recent_published
+                if v.video_id in unchecked_ids and _feed_drops(v, v.upload_date or _manifest_date(v.video_id))
+            ]
+            if feed_dropped:
+                logger.info(
+                    "[Step 3] Not retrying ad removal for %d episode(s) the feed drops as duplicate titles: %s",
+                    len(feed_dropped),
+                    ", ".join(v.video_id for v in feed_dropped),
+                )
+            excluded = {v.video_id for v in too_long + feed_dropped}
+            unchecked_ids = [vid for vid in unchecked_ids if vid not in excluded]
             recent_repair_ids = set(unchecked_ids[:2])
             if recent_repair_ids:
                 logger.info("[Step 3] Recent episodes queued for ad-removal retry: %s", sorted(recent_repair_ids))
@@ -285,6 +362,17 @@ def process_playlist(
                         )
                         continue
 
+                is_recent_repair = video.video_id in recent_repair_ids
+                if not is_recent_repair and _feed_drops(video, video.upload_date):
+                    ep_outcome = {"outcome": "skipped", "error_code": "DUPLICATE_TITLE"}
+                    logger.info(
+                        "[Step 4] Skipping %s — a newer episode titled %r is already in the feed, "
+                        "which would drop this copy",
+                        video.video_id,
+                        video.title,
+                    )
+                    continue
+
                 if dry_run:
                     logger.info(
                         "[DRY-RUN] Would download, remove ads, and upload %s: %s",
@@ -362,11 +450,14 @@ def process_playlist(
                         episode_summary,
                     )
                 ads_were_removed = bool(ad_segments) and mp3_path != original_mp3 and not ad_removal_failed
-                is_recent_repair = video.video_id in recent_repair_ids
                 repair_failed = ad_removal_failed or (bool(ad_segments) and mp3_path == original_mp3)
                 if is_recent_repair and repair_failed:
                     repairs_failed += 1
-                    ep_outcome = {"outcome": "repair_failed", "error_code": "REPAIR_FAILED"}
+                    ep_outcome = {
+                        "outcome": "repair_failed",
+                        "error_code": "REPAIR_FAILED",
+                        "error": (episode_summary if ad_removal_failed else "ads detected but not spliced")[:300],
+                    }
                     video_manifest = manifest.setdefault(video.video_id, {})
                     video_manifest["repair_last_attempt_at"] = datetime.now(UTC).isoformat()
                     video_manifest["repair_last_attempt_result"] = episode_summary or "ad removal/splice failed"
@@ -439,6 +530,7 @@ def process_playlist(
                 if ad_removal_failed:
                     ad_removal_failed_count += 1
                 new_count += 1
+                _claim_title(video, video.upload_date)
                 ep_outcome = {
                     "outcome": "uploaded",
                     "error_code": episode_summary.split(":", 1)[0] if ad_removal_failed else None,
@@ -621,6 +713,10 @@ def _rebuild_feed(
     ads_removed_ids: set[str] = set()
     if manifest:
         ads_removed_ids = {k for k, v in manifest.items() if isinstance(v, dict) and v.get("ads_removed")}
+    if omitted_ids is None:
+        omitted_ids = []
+    duplicate_ids: list[str] = []
+    unlisted_ids: list[str] = []
     episodes = build_episode_metadata(
         video_entries,
         final_keys,
@@ -630,6 +726,8 @@ def _rebuild_feed(
         ads_removed_ids=ads_removed_ids,
         manifest=manifest,
         omitted_ids=omitted_ids,
+        duplicate_ids=duplicate_ids,
+        unlisted_ids=unlisted_ids,
     )
     xml = generate_rss(playlist_meta, episodes, cloudfront_base, playlist_id)
     s3.upload_feed(xml)
@@ -641,10 +739,17 @@ def _rebuild_feed(
             len(final_keys),
         )
     elif len(episodes) != len(final_keys):
+
+        def _ids(ids: list[str]) -> str:
+            return f"{len(ids)} [{', '.join(sorted(ids))}]" if ids else "0"
+
         logger.warning(
-            "[Feed] MISMATCH: feed=%d, S3=%d (some episodes may be missing from playlist extraction)",
+            "[Feed] MISMATCH: feed=%d, S3=%d (duplicate titles=%s, not in playlist=%s, no size=%s)",
             len(episodes),
             len(final_keys),
+            _ids(duplicate_ids),
+            _ids(unlisted_ids),
+            _ids(omitted_ids),
         )
 
     return len(episodes)

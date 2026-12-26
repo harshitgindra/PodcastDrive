@@ -1349,6 +1349,34 @@ class TestReconcileReportsDegradation:
 
         assert mock_build.call_args.kwargs["omitted_ids"] is collector
 
+    def test_mismatch_warning_names_its_causes(self, caplog):
+        s3 = _make_s3_manager(existing=["vid001", "vid002", "gone"])
+
+        def _build(*args, duplicate_ids, unlisted_ids, omitted_ids, **kwargs):
+            duplicate_ids.append("vid002")
+            unlisted_ids.append("gone")
+            return [MagicMock()]
+
+        with (
+            patch("sync.build_episode_metadata", side_effect=_build),
+            patch("sync.generate_rss", return_value="<rss/>"),
+            caplog.at_level("WARNING", logger="sync"),
+        ):
+            _rebuild_feed(
+                s3,
+                [_make_video("vid001"), _make_video("vid002")],
+                "https://cdn.example.com",
+                "PLtest",
+                _make_playlist_meta(),
+                omitted_ids=[],
+            )
+
+        (warning,) = [r.getMessage() for r in caplog.records if "MISMATCH" in r.getMessage()]
+        assert "feed=1, S3=3" in warning
+        assert "duplicate titles=1 [vid002]" in warning
+        assert "not in playlist=1 [gone]" in warning
+        assert "no size=0" in warning
+
     def test_reconcile_reports_a_refused_manifest_save(self):
         s3 = _make_s3_manager(existing=["vid001"])
         s3.save_manifest.return_value = False
@@ -1725,3 +1753,173 @@ class TestEpisodeRunEvents:
 
         (ep,) = self._run(tmp_path, meta_effect=bot, videos=[_make_video("vid001"), _make_video("vid002")])
         assert (ep["outcome"], ep["error_code"]) == ("failed", "BOT_DETECTED")
+
+
+# ---------------------------------------------------------------------------
+# Repairs and duplicates the logs showed as pure waste
+# ---------------------------------------------------------------------------
+
+
+def _run_playlist(tmp_path, videos, *, existing=(), manifest=None, remove_ads_result=None, env=None):
+    """Run process_playlist over *videos*; returns (result, s3, download mock, emitted episode events)."""
+    by_id = {v.video_id: v for v in videos}
+
+    def _meta(url):
+        v = by_id[url.rsplit("=", 1)[-1]]
+        return {
+            "upload_date": v.upload_date,
+            "description": "",
+            "thumbnail": "",
+            "duration": v.duration,
+            "title": v.title,
+        }
+
+    def _download(url, video_id, tmp_dir):
+        path = tmp_path / f"{video_id}.mp3"
+        path.write_bytes(b"audio")
+        return str(path)
+
+    events = []
+    with (
+        patch.dict(os.environ, {**BASE_ENV, **(env or {})}, clear=True),
+        patch("sync.S3Manager") as mock_s3_cls,
+        patch("sync.extract_playlist", return_value=(_make_playlist_meta(), list(videos))),
+        patch("sync.extract_video_metadata", side_effect=_meta),
+        patch("sync.download_and_convert", side_effect=_download) as mock_download,
+        patch("sync.validate_audio_file", return_value=(True, "")),
+        patch(
+            "sync.remove_ads",
+            side_effect=lambda mp3, vid, *a, **k: remove_ads_result(mp3) if remove_ads_result else (mp3, [], ""),
+        ),
+        patch("sync.build_episode_metadata", return_value=[]),
+        patch("sync.generate_rss", return_value="<rss/>"),
+        patch("sync.shutil.rmtree"),
+        patch("os.makedirs"),
+        patch("os.remove"),
+        patch("sync.run_events.emit", side_effect=lambda t, **f: events.append({"type": t, **f})),
+    ):
+        s3 = _make_s3_manager(existing)
+        s3.load_manifest.return_value = manifest if manifest is not None else {}
+        mock_s3_cls.return_value = s3
+        result = process_playlist("https://youtube.com/playlist?list=PLtest")
+    return result, s3, mock_download, [e for e in events if e["type"] == "episode"]
+
+
+def _downloaded(mock_download):
+    return [c.args[1] for c in mock_download.call_args_list]
+
+
+class TestRepairFailedReason:
+    def test_repair_failed_event_names_the_failure(self, tmp_path):
+        video = _make_video("vid-r")
+        _, _, _, episodes = _run_playlist(
+            tmp_path,
+            [video],
+            existing={"vid-r"},
+            manifest={"vid-r": {"ad_removal_checked": True, "ad_removal_failed": True}},
+            remove_ads_result=lambda mp3: (mp3, [], "TRANSCRIBE_FAILED"),
+        )
+        (event,) = episodes
+        assert (event["outcome"], event["error_code"], event["error"]) == (
+            "repair_failed",
+            "REPAIR_FAILED",
+            "TRANSCRIBE_FAILED",
+        )
+
+
+class TestTranscribeLimitRepairs:
+    """EImdUFmnH9A (30,916s) was re-downloaded as a repair 6 runs running, failing Transcribe each time."""
+
+    UNCHECKED = {"ad_removal_checked": True, "ad_removal_failed": True}
+
+    def test_over_limit_episode_is_not_retried_and_frees_its_slot(self, tmp_path):
+        videos = [
+            _make_video("long1", duration=30916, upload_date="20261224"),
+            _make_video("short1", duration=600, upload_date="20261223"),
+            _make_video("short2", duration=600, upload_date="20261222"),
+        ]
+        ids = {v.video_id for v in videos}
+        _, _, download, _ = _run_playlist(
+            tmp_path, videos, existing=ids, manifest={i: dict(self.UNCHECKED) for i in ids}
+        )
+        assert sorted(_downloaded(download)) == ["short1", "short2"]
+
+    def test_recorded_too_long_failure_is_not_retried_even_without_a_duration_over_limit(self, tmp_path):
+        video = _make_video("rss-like", duration=600)
+        entry = {**self.UNCHECKED, "ad_removal_fail_reason": "TOO_LONG_FOR_TRANSCRIBE"}
+        _, _, download, _ = _run_playlist(tmp_path, [video], existing={"rss-like"}, manifest={"rss-like": entry})
+        assert _downloaded(download) == []
+
+    def test_windowed_transcription_keeps_long_episodes_retryable(self, tmp_path):
+        video = _make_video("long1", duration=30916)
+        _, _, download, _ = _run_playlist(
+            tmp_path,
+            [video],
+            existing={"long1"},
+            manifest={"long1": dict(self.UNCHECKED)},
+            env={"AD_TRANSCRIBE_WINDOWS": "0:300"},
+        )
+        assert _downloaded(download) == ["long1"]
+
+    def test_new_long_episode_is_still_published(self, tmp_path):
+        video = _make_video("long-new", duration=30916)
+        result, s3, download, _ = _run_playlist(
+            tmp_path, [video], remove_ads_result=lambda mp3: (mp3, [], "TOO_LONG_FOR_TRANSCRIBE")
+        )
+        assert _downloaded(download) == ["long-new"]
+        assert result["new_episodes"] == 1
+        assert s3.save_manifest.call_args[0][0]["long-new"]["ad_removal_fail_reason"] == "TOO_LONG_FOR_TRANSCRIBE"
+
+
+class TestDuplicateTitleSkip:
+    """Republic TV re-uploads 'Debate With Arnab LIVE' streams under the same title;
+    the feed dropped mMSRLBToDt8 and mf9Dlt-aWqU after they were downloaded."""
+
+    def _video(self, video_id, upload_date, title="Debate With Arnab LIVE: Same Topic"):
+        v = _make_video(video_id, upload_date=upload_date)
+        v.title = title
+        return v
+
+    def test_new_copy_older_than_a_published_one_is_not_downloaded(self, tmp_path):
+        published = self._video("pub", "20261224")
+        older = self._video("dup", "20261223")
+        _, _, download, episodes = _run_playlist(
+            tmp_path, [published, older], existing={"pub"}, manifest={"pub": {"ads_removed": True}}
+        )
+        assert _downloaded(download) == []
+        (event,) = episodes
+        assert (event["outcome"], event["error_code"]) == ("skipped", "DUPLICATE_TITLE")
+
+    def test_newer_copy_is_downloaded_because_the_feed_keeps_it(self, tmp_path):
+        """A daily show reusing one title must still get its newest episode."""
+        published = self._video("pub", "20261223", title="Daily Briefing")
+        newer = self._video("new", "20261224", title="Daily Briefing")
+        _, _, download, _ = _run_playlist(
+            tmp_path, [newer, published], existing={"pub"}, manifest={"pub": {"ads_removed": True}}
+        )
+        assert _downloaded(download) == ["new"]
+
+    def test_older_copy_after_a_newer_one_in_the_same_run_is_skipped(self, tmp_path):
+        """Flat entries carry no dates, so this is decided as each one's metadata arrives."""
+        a = self._video("aaa", "20261224")
+        b = self._video("bbb", "20261224")
+        _, _, download, _ = _run_playlist(tmp_path, [b, a])
+        assert _downloaded(download) == ["bbb"], "feed tie-break keeps the larger video_id"
+
+    def test_published_copy_the_feed_drops_is_not_repaired(self, tmp_path):
+        keep = self._video("bbb", "20261224")
+        dropped = self._video("aaa", "20261224")
+        unchecked = {"ad_removal_checked": True, "ad_removal_failed": True, "upload_date": "20261224"}
+        _, _, download, _ = _run_playlist(
+            tmp_path,
+            [keep, dropped],
+            existing={"aaa", "bbb"},
+            manifest={"aaa": dict(unchecked), "bbb": dict(unchecked)},
+        )
+        assert _downloaded(download) == ["bbb"]
+
+    def test_blank_titles_are_never_deduplicated(self, tmp_path):
+        a = self._video("aaa", "20261224", title="  ")
+        b = self._video("bbb", "20261224", title="")
+        _, _, download, _ = _run_playlist(tmp_path, [a, b])
+        assert sorted(_downloaded(download)) == ["aaa", "bbb"]

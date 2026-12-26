@@ -172,3 +172,52 @@ def test_blank_and_non_object_lines_are_handled(tmp_path):
     run_dir.mkdir(parents=True)
     (run_dir / "events.jsonl").write_text('\n[1, 2]\n{"schema": 1, "type": "run_start", "kind": "sync"}\n')
     assert log_stats.compute(tmp_path)["unreadable_lines"] == 1
+
+
+def _new_fields_fixture(root: Path) -> None:
+    _write_run(
+        root,
+        "mini",
+        "r9",
+        [
+            _ev("run_start", kind="sync", mode="sync"),
+            _ev("episode", podcast="Republic", outcome="skipped", error_code="DUPLICATE_TITLE"),
+            _ev("episode", podcast="Republic", outcome="skipped", error_code="DUPLICATE_TITLE"),
+            _ev("episode", podcast="Tech", outcome="skipped", error_code="TOO_OLD"),
+            _ev("transcribe_call", ok=False, error_code="TOO_LONG_FOR_TRANSCRIBE", audio_secs=30916.0, wall_secs=0.0),
+            _ev("transcribe_call", ok=False, error="BadRequest", audio_secs=600.0, wall_secs=5.0),
+            _ev("ad_eval", episode="a", result="clean", residuals=0, residual_secs=0.0, removed_secs=90.0),
+            _ev("ad_eval", episode="b", result="residual", residuals=2, residual_secs=45.5, removed_secs=30.0),
+            _ev("ad_eval", episode="c", result="skipped", error="boom"),
+            _ev("run_end", status="ok", exit_code=0, duration_secs=10),
+        ],
+    )
+
+
+def test_skipped_codes_are_counted_separately(tmp_path):
+    _new_fields_fixture(tmp_path)
+    s = log_stats.compute(tmp_path)
+    assert s["skip_codes"] == {"DUPLICATE_TITLE": 2, "TOO_OLD": 1}
+    assert "DUPLICATE_TITLE" not in s["failure_codes"]
+
+
+def test_too_long_refusals_are_not_failed_aws_jobs(tmp_path):
+    _new_fields_fixture(tmp_path)
+    t = log_stats.compute(tmp_path)["cost"]["transcribe"]
+    assert t["refused_too_long"] == 1
+    assert t["jobs"] == 1 and t["failed"] == 1
+    assert t["audio_secs"] == 600.0
+
+
+def test_ad_eval_summary(tmp_path):
+    _new_fields_fixture(tmp_path)
+    e = log_stats.compute(tmp_path)["ad_eval"]
+    assert e["results"] == {"clean": 1, "residual": 1, "skipped": 1}
+    assert e["residuals"] == 2 and e["residual_secs"] == 45.5 and e["removed_secs"] == 120.0
+
+
+def test_text_report_shows_new_fields(tmp_path):
+    _new_fields_fixture(tmp_path)
+    text = log_stats.render(log_stats.compute(tmp_path))
+    for needle in ("Skip codes: DUPLICATE_TITLE 2", "1 refused as too long", "Ad eval: clean 1"):
+        assert needle in text

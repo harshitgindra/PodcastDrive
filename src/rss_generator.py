@@ -341,6 +341,8 @@ def build_episode_metadata(
     ads_removed_ids: set[str] | None = None,
     manifest: dict | None = None,
     omitted_ids: list[str] | None = None,
+    duplicate_ids: list[str] | None = None,
+    unlisted_ids: list[str] | None = None,
 ) -> list[EpisodeMeta]:
     """Build a sorted list of :class:`EpisodeMeta` for episodes in S3.
 
@@ -366,6 +368,10 @@ def build_episode_metadata(
         s3: An :class:`S3Manager` instance for querying object sizes.
         omitted_ids: Optional list the caller passes in to collect the video ids
             dropped for lack of a usable size.
+        duplicate_ids: Optional list collecting video ids dropped because a
+            newer episode has the same normalised title.
+        unlisted_ids: Optional list collecting S3 video ids absent from the
+            playlist extraction.
 
     Returns:
         List of :class:`EpisodeMeta` sorted newest-first.
@@ -383,6 +389,8 @@ def build_episode_metadata(
                 "Video %s in S3 but not in playlist extraction; skipping",
                 video_id,
             )
+            if unlisted_ids is not None:
+                unlisted_ids.append(video_id)
             continue
 
         # Use manifest upload_date if entry has empty date (flat extraction doesn't include it)
@@ -412,6 +420,8 @@ def build_episode_metadata(
                 entry.title,
                 video_id,
             )
+            if duplicate_ids is not None:
+                duplicate_ids.append(video_id)
             continue
         seen_titles.add(normalised_title)
 

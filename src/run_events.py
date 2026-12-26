@@ -20,10 +20,12 @@ import socket
 import subprocess
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
+
+T = TypeVar("T")
 
 SCHEMA_VERSION = 1
 EVENTS_FILE = "events.jsonl"
@@ -166,6 +168,22 @@ def _scope_tags() -> dict[str, Any]:
     for tags in getattr(_local, "scopes", ()):
         merged.update(tags)
     return merged
+
+
+def carry_scope(fn: Callable[..., T]) -> Callable[..., T]:
+    """Wrap *fn* so it runs under the caller's current scope tags in any thread.
+
+    Scopes are thread-local, so work handed to a pool loses tags such as
+    ``podcast``; capture them here, at submit time, and re-apply them around
+    the call in the worker.
+    """
+    tags = _scope_tags()
+
+    def _carried(*args: Any, **kwargs: Any) -> T:
+        with scope(**tags):
+            return fn(*args, **kwargs)
+
+    return _carried
 
 
 def push_scope(**tags: Any) -> None:

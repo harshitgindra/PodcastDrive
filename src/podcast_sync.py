@@ -34,7 +34,7 @@ from email.utils import format_datetime
 import ad_remover
 import run_events
 import settings
-from ad_remover import FFMPEG_CRASHED, REMOVE_ADS_ERROR_CODES, remove_ads, validate_audio_file
+from ad_remover import FFMPEG_CRASHED, REMOVE_ADS_ERROR_CODES, TOO_LONG_FOR_TRANSCRIBE, remove_ads, validate_audio_file
 from config_provider import PodcastConfig
 from episode_object import REVISION_FIELD, published_filename, published_key, published_revision
 from podcast_downloader import (
@@ -141,6 +141,16 @@ def _episode_outcome(result: dict) -> dict:
     if reason:
         fields["error"] = reason[:300]
     return fields
+
+
+def _rejected_as_too_long(entry: object) -> bool:
+    """A Transcribe length rejection repeats on every retry; such repairs only re-download."""
+    if not isinstance(entry, dict):
+        return False
+    return any(
+        str(entry.get(field) or "").startswith(TOO_LONG_FOR_TRANSCRIBE)
+        for field in ("ad_removal_fail_reason", "repair_last_attempt_result")
+    )
 
 
 def _record_episode(slug: str, ep_id: str, cdn: str, work) -> dict:
@@ -667,6 +677,7 @@ def process_podcast_feed(
                 episode_id_from_guid(ep.guid)
                 for ep in recent_existing
                 if episode_id_from_guid(ep.guid) not in splice_retry_ids
+                and not _rejected_as_too_long(manifest.get(episode_id_from_guid(ep.guid)))
                 and not (
                     isinstance(manifest.get(episode_id_from_guid(ep.guid)), dict)
                     and (
@@ -1069,8 +1080,14 @@ def process_podcast_feed(
 
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {
+                # carry_scope: worker threads do not inherit the caller's
+                # thread-local tags, so episode events had podcast=null.
                 pool.submit(
-                    _record_episode, slug, ep_id, detect_cdn(ep.url), lambda e=ep, i=ep_id: _process_episode(e, i)
+                    run_events.carry_scope(_record_episode),
+                    slug,
+                    ep_id,
+                    detect_cdn(ep.url),
+                    lambda e=ep, i=ep_id: _process_episode(e, i),
                 ): (ep, ep_id)
                 for ep, ep_id in candidates
             }

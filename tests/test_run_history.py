@@ -318,5 +318,7 @@ class TestFinalizeRunRecord:
         from run_history import finalize_run_record
 
         with patch("run_history.save_run_history") as save:
-            assert finalize_run_record(str(tmp_path / "nope.json"), status="success", notify_file="", run_dir="") is None
+            assert (
+                finalize_run_record(str(tmp_path / "nope.json"), status="success", notify_file="", run_dir="") is None
+            )
         save.assert_not_called()

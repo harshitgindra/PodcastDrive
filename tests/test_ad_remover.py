@@ -5244,3 +5244,50 @@ class TestFfmpegCrashed:
         assert ad_remover.ffmpeg_crash_reason() == "first"
         ad_remover._reset_ffmpeg_crash()
         assert ad_remover.ffmpeg_crash_reason() is None
+
+
+# ---------------------------------------------------------------------------
+# 8-hour Transcribe limit: refuse locally instead of paying for a doomed job
+# ---------------------------------------------------------------------------
+
+
+class TestTranscribeDurationGuard:
+    """AWS rejects audio over 8.0 hours; EImdUFmnH9A (30,916s) failed 6 of 6 runs."""
+
+    def _patch(self, monkeypatch, duration):
+        import boto3 as _boto3
+
+        import ad_remover
+
+        s3, tc = MagicMock(), MagicMock()
+        monkeypatch.setattr(_boto3, "client", lambda service, **kw: s3 if service == "s3" else tc)
+        monkeypatch.setattr(ad_remover, "_get_audio_duration", lambda path: duration)
+        monkeypatch.setenv("S3_BUCKET", "my-bucket")
+        monkeypatch.setenv("TRANSCRIBE_CACHE_ENABLED", "false")
+        return ad_remover, s3, tc
+
+    def test_over_limit_raises_before_any_upload_or_job(self, monkeypatch):
+        ad_remover, s3, tc = self._patch(monkeypatch, 30916.0)
+        with pytest.raises(ad_remover.AudioTooLongError, match="30916"):
+            ad_remover.transcribe_audio("/tmp/ep.mp3", "EImdUFmnH9A")
+        s3.upload_file.assert_not_called()
+        tc.start_transcription_job.assert_not_called()
+
+    def test_limit_is_configurable_and_zero_disables(self, monkeypatch):
+        ad_remover, _, tc = self._patch(monkeypatch, 30916.0)
+        monkeypatch.setenv("TRANSCRIBE_MAX_AUDIO_SECS", "0")
+        tc.get_transcription_job.return_value = {"TranscriptionJob": {"TranscriptionJobStatus": "FAILED"}}
+        with pytest.raises(RuntimeError) as info:
+            ad_remover.transcribe_audio("/tmp/ep.mp3", "vid")
+        assert not isinstance(info.value, ad_remover.AudioTooLongError)
+        tc.start_transcription_job.assert_called_once()
+
+    def test_remove_ads_returns_a_distinct_code(self, monkeypatch):
+        monkeypatch.delenv("REMOVE_ADS", raising=False)
+        import ad_remover
+
+        err = ad_remover.AudioTooLongError("audio is 30916s")
+        monkeypatch.setattr(ad_remover, "transcribe_audio", MagicMock(side_effect=err))
+        path, segs, summary = ad_remover.remove_ads("/ep.mp3", "v1", "/tmp")
+        assert (path, segs, summary) == ("/ep.mp3", [], "TOO_LONG_FOR_TRANSCRIBE")
+        assert "TOO_LONG_FOR_TRANSCRIBE" in ad_remover.REMOVE_ADS_ERROR_CODES

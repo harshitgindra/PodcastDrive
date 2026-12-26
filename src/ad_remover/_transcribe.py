@@ -52,6 +52,13 @@ _SSL_CTX = ssl.create_default_context(cafile=certifi.where())
 
 _MAX_POLL_ERRORS = 5
 
+#: Code for audio longer than AWS Transcribe accepts (8.0 hours).
+TOO_LONG_FOR_TRANSCRIBE = "TOO_LONG_FOR_TRANSCRIBE"
+
+
+class AudioTooLongError(RuntimeError):
+    """The clip is over ``TRANSCRIBE_MAX_AUDIO_SECS``; AWS would reject the job."""
+
 
 def _get_audio_duration(mp3_path: str) -> float:
     """Return the duration of *mp3_path* in seconds using ffprobe.
@@ -374,12 +381,21 @@ def transcribe_audio(mp3_path: str, video_id: str, cache_namespace: str = "") ->
         local_path: str, clip_id: str, label_suffix: str = "", *, window: tuple[int, float] | None = None
     ) -> list[dict]:
         fields: dict = {"clip": clip_id}
+        max_secs = settings.get("TRANSCRIBE_MAX_AUDIO_SECS")
         if window is not None:
             fields["window"], fields["audio_secs"] = window
-        elif run_events.active():
+            probed = float(window[1])
+        else:
             probed = _pkg()._get_audio_duration(local_path)
             if probed > 0:
                 fields["audio_secs"] = round(probed, 3)
+        if max_secs > 0 and probed > max_secs:
+            # Refuse before the upload: AWS fails these after the upload and
+            # a queue wait, and the episode was retried every run.
+            message = f"{clip_id}: audio is {probed:.0f}s, over the {max_secs}s Transcribe limit"
+            logger.warning("[AdRemover] %s — skipping transcription", message)
+            run_events.emit("transcribe_call", **fields, ok=False, error_code=TOO_LONG_FOR_TRANSCRIBE, wall_secs=0.0)
+            raise AudioTooLongError(message)
         started = time.monotonic()
         try:
             segments = _run_transcribe_job(

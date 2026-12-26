@@ -198,6 +198,7 @@ def _reset_ffmpeg_crash() -> None:
 REMOVE_ADS_ERROR_CODES: frozenset[str] = frozenset(
     {
         "TRANSCRIBE_FAILED",
+        "TOO_LONG_FOR_TRANSCRIBE",
         "DETECT_FAILED",
         "SPLICE_FAILED",
         FFMPEG_CRASHED,
@@ -246,6 +247,8 @@ from ad_remover._splice import (  # noqa: E402
 )
 from ad_remover._transcribe import (  # noqa: E402
     _MAX_POLL_ERRORS,  # noqa: F401 - re-exported for callers/tests
+    TOO_LONG_FOR_TRANSCRIBE,
+    AudioTooLongError,
     _extract_audio_window,  # noqa: F401 - re-exported for callers/tests
     _get_audio_duration,  # noqa: F401 - re-exported for callers/tests
     _items_to_segments,  # noqa: F401 - re-exported for callers/tests
@@ -584,6 +587,9 @@ def remove_ads(
 
     try:
         segments = transcribe_audio(mp3_path, video_id, cache_namespace=cache_namespace)
+    except AudioTooLongError as exc:
+        logger.warning("[AdRemover] %s — publishing original file", exc)
+        return mp3_path, [], TOO_LONG_FOR_TRANSCRIBE
     except _OPERATIONAL_ERRORS as exc:
         logger.error("[AdRemover] Transcription failed for %s: %s — using original file", video_id, exc, exc_info=True)
         return mp3_path, [], "TRANSCRIBE_FAILED"

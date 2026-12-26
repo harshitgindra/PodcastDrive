@@ -382,7 +382,9 @@ RUNNER_BLOCK = ("# --- Runner identification ---", 'export RUNNER="${RUNNER:-')
 def _runner_for(tmp_path: Path, **env_overrides) -> str:
     script = tmp_path / "runner.sh"
     script.write_text(
-        "#!/bin/bash\nset -euo pipefail\nhostname() { echo testhost; }\n" + _block(RUNNER_BLOCK) + 'echo "$RUNNER|${TRIGGER:-}"\n',
+        "#!/bin/bash\nset -euo pipefail\nhostname() { echo testhost; }\n"
+        + _block(RUNNER_BLOCK)
+        + 'echo "$RUNNER|${TRIGGER:-}"\n',
         encoding="utf-8",
     )
     env = {k: v for k, v in os.environ.items() if k not in ("RUNNER", "TRIGGER", "XPC_SERVICE_NAME")}
@@ -408,13 +410,15 @@ class TestRunnerTrigger:
 # Cookie refresh failure carries its reason
 # ---------------------------------------------------------------------------
 
-COOKIE_BLOCK = ("# Auto-refresh cookies if stale", 'runlog_emit cookie_refresh result=fresh')
+COOKIE_BLOCK = ("# Auto-refresh cookies if stale", "runlog_emit cookie_refresh result=fresh")
 
 
 class TestCookieRefreshReason:
     def test_failed_refresh_records_the_last_error_line(self, tmp_path):
         stub = tmp_path / "refresh_stub.sh"
-        stub.write_text("#!/bin/bash\necho 'step one ok'\necho 'Keychain access denied: Chrome Safe Storage' >&2\nexit 3\n")
+        stub.write_text(
+            "#!/bin/bash\necho 'step one ok'\necho 'Keychain access denied: Chrome Safe Storage' >&2\nexit 3\n"
+        )
         stub.chmod(0o755)
         block = _block(COOKIE_BLOCK)
         tail = RUN_SH_TEXT[RUN_SH_TEXT.index(block) + len(block) :]
@@ -422,7 +426,7 @@ class TestCookieRefreshReason:
         block = block.replace('"${SCRIPT_DIR}/refresh_cookies.sh"', f'"{stub}"').replace(
             '"${SCRIPT_DIR}/cookies.txt"', f'"{tmp_path}/missing_cookies.txt"'
         )
-        block = block.replace('[ -f "{}" ]'.format(stub), "true")
+        block = block.replace(f'[ -f "{stub}" ]', "true")
         body = "uname() { echo Darwin; }\n" + block
         script = _run_sh_harness(tmp_path, body + "RUNLOG_STATUS=success\n", python=sys.executable)
         result = _run(script, _env(tmp_path / "logs"))

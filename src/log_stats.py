@@ -62,6 +62,9 @@ def compute(root: str | Path) -> dict[str, Any]:
     podcasts: dict[str, Counter] = defaultdict(Counter)
     cdns: dict[str, Counter] = defaultdict(Counter)
     failure_codes: Counter = Counter()
+    skip_codes: Counter = Counter()
+    ad_eval: Counter = Counter()
+    ad_eval_totals = {"residuals": 0, "residual_secs": 0.0, "removed_secs": 0.0}
     retries: Counter = Counter()
     ad_outcomes: Counter = Counter()
     ad_failure_codes: Counter = Counter()
@@ -96,6 +99,8 @@ def compute(root: str | Path) -> dict[str, Any]:
                 cdns[e.get("cdn") or "unknown"][outcome] += 1
                 if outcome in ("failed", "held", "repair_failed") and e.get("error_code"):
                     failure_codes[e["error_code"]] += 1
+                elif outcome == "skipped" and e.get("error_code"):
+                    skip_codes[e["error_code"]] += 1
             elif kind == "podcast":
                 podcast_runs[e.get("podcast") or "unknown"]["ok" if e.get("ok") else "not_ok"] += 1
             elif kind == "retry":
@@ -117,6 +122,13 @@ def compute(root: str | Path) -> dict[str, Any]:
                 bedrock[model]["output_tokens"] += int(e.get("output_tokens") or 0)
                 if e.get("latency_ms") is not None:
                     bedrock_latency[model].append(float(e["latency_ms"]))
+            elif kind == "transcribe_call" and e.get("error_code") == "TOO_LONG_FOR_TRANSCRIBE":
+                transcribe["refused_too_long"] += 1
+            elif kind == "ad_eval":
+                ad_eval[e.get("result") or "unknown"] += 1
+                ad_eval_totals["residuals"] += int(e.get("residuals") or 0)
+                ad_eval_totals["residual_secs"] += float(e.get("residual_secs") or 0)
+                ad_eval_totals["removed_secs"] += float(e.get("removed_secs") or 0)
             elif kind == "transcribe_call":
                 transcribe["jobs"] += 1
                 transcribe["failed"] += 0 if e.get("ok") else 1
@@ -168,6 +180,7 @@ def compute(root: str | Path) -> dict[str, Any]:
         },
         "cdns": {name: {**dict(c), "success_rate": _rate(c)} for name, c in sorted(cdns.items())},
         "failure_codes": dict(failure_codes.most_common()),
+        "skip_codes": dict(skip_codes.most_common()),
         "retries": {"total": sum(retries.values()), "by_label": dict(retries.most_common())},
         "ad_removal": {
             "outcomes": dict(ad_outcomes),
@@ -176,6 +189,12 @@ def compute(root: str | Path) -> dict[str, Any]:
             "splice_attempts": splice_attempts,
             "splice_fallbacks": splice_fallbacks,
             "verify": dict(verify),
+        },
+        "ad_eval": {
+            "results": dict(ad_eval),
+            "residuals": ad_eval_totals["residuals"],
+            "residual_secs": round(ad_eval_totals["residual_secs"], 3),
+            "removed_secs": round(ad_eval_totals["removed_secs"], 3),
         },
         "cost": {
             "bedrock": {
@@ -193,6 +212,7 @@ def compute(root: str | Path) -> dict[str, Any]:
                 "audio_secs": round(transcribe_audio, 3),
                 "jobs_without_audio_secs": transcribe["jobs_without_audio_secs"],
                 "wall_secs": round(transcribe_wall, 3),
+                "refused_too_long": transcribe["refused_too_long"],
             },
         },
         "locks": dict(locks),
@@ -230,6 +250,8 @@ def render(s: dict[str, Any]) -> str:
         attempted = sum(c.get(o, 0) for o in _ATTEMPTED)
         out.append(f"  {name}: {_pct(c['success_rate'])} of {attempted}")
     out.append("Failure codes: " + (", ".join(f"{k} {v}" for k, v in s["failure_codes"].items()) or "none"))
+    if s["skip_codes"]:
+        out.append("Skip codes: " + ", ".join(f"{k} {v}" for k, v in s["skip_codes"].items()))
     out.append(
         f"Retries: {s['retries']['total']}"
         + (
@@ -248,6 +270,14 @@ def render(s: dict[str, Any]) -> str:
     )
     if a["failure_codes"]:
         out.append("  ad-removal failure codes: " + ", ".join(f"{k} {v}" for k, v in a["failure_codes"].items()))
+    ev = s["ad_eval"]
+    if ev["results"]:
+        out.append(
+            "Ad eval: "
+            + ", ".join(f"{k} {v}" for k, v in ev["results"].items())
+            + f"; {ev['residuals']} residual ad(s), {ev['residual_secs']:.0f}s residual, "
+            + f"{ev['removed_secs']:.0f}s removed"
+        )
     out.append("Cost drivers:")
     for model, c in s["cost"]["bedrock"].items():
         out.append(
@@ -259,6 +289,7 @@ def render(s: dict[str, Any]) -> str:
     out.append(
         f"  Transcribe: {t['jobs']} job(s), {t['failed']} failed, {t['audio_secs']:.0f}s audio submitted"
         + (f" ({t['jobs_without_audio_secs']} job(s) with unknown length)" if t["jobs_without_audio_secs"] else "")
+        + (f"; {t['refused_too_long']} refused as too long" if t["refused_too_long"] else "")
     )
     out.append(f"Lock conflicts: {s['locks'].get('conflict', 0)}  (lock events: {s['locks'] or 'none'})")
     if s["cookie_refresh"]:
