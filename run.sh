@@ -376,11 +376,14 @@ export PYTHONPATH="${SCRIPT_DIR}/src${PYTHONPATH:+:$PYTHONPATH}"
 # --- Runner identification ---
 # Auto-detect: hostname + trigger source (schedule/manual)
 # TRIGGER can be set by the launchd/cron wrapper; defaults to "manual".
-# Without it, a launchd job is recognised by XPC_SERVICE_NAME: launchd sets it
-# to the job label, while Terminal leaves "0" and GUI terminals (iTerm, VS
-# Code) set "application.<bundle id>...". Every run logged as manual before.
+# Without it, a launchd job is recognised by XPC_SERVICE_NAME, but only when
+# that job's own arguments run run.sh: launchd passes its label down to every
+# child, so a shell inside a tmux server or gateway agent carries one too.
+# Terminal apps set "application.<bundle id>" and plain shells "0" or nothing.
 if [ -z "${TRIGGER:-}" ] && [ -n "${XPC_SERVICE_NAME:-}" ] && [ "${XPC_SERVICE_NAME}" != "0" ] \
-    && [ "${XPC_SERVICE_NAME#application.}" = "${XPC_SERVICE_NAME}" ]; then
+    && [ "${XPC_SERVICE_NAME#application.}" = "${XPC_SERVICE_NAME}" ] \
+    && command -v launchctl >/dev/null 2>&1 \
+    && grep -q 'run\.sh' <<<"$(launchctl print "gui/$(id -u)/${XPC_SERVICE_NAME}" 2>/dev/null || true)"; then
     export TRIGGER=schedule
 fi
 _HOSTNAME=$(hostname -s 2>/dev/null || echo "unknown")

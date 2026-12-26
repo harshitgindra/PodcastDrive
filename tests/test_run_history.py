@@ -314,6 +314,28 @@ class TestFinalizeRunRecord:
         assert not record_file.exists()
         assert json.loads((run_dir / "run_record.json").read_text())["episodes_downloaded"] == 5
 
+    @pytest.mark.parametrize("notify", [[], [{"name": "A", "new_episodes": 2, "failed": 0}]])
+    def test_failed_run_with_no_recorded_error_counts_one(self, tmp_path, notify):
+        """An orchestrator that crashes before writing its notify entry must not leave errors=0."""
+        from run_history import finalize_run_record
+
+        record_file, notify_file, run_dir = self._setup(tmp_path, notify)
+        with patch("run_history.save_run_history"):
+            record = finalize_run_record(
+                str(record_file), status="partial_failure", notify_file=str(notify_file), run_dir=str(run_dir)
+            )
+        assert record is not None and record["errors"] == 1
+
+    def test_successful_run_with_no_errors_stays_zero(self, tmp_path):
+        from run_history import finalize_run_record
+
+        record_file, notify_file, run_dir = self._setup(tmp_path, [{"name": "A", "new_episodes": 1, "failed": 0}])
+        with patch("run_history.save_run_history"):
+            record = finalize_run_record(
+                str(record_file), status="success", notify_file=str(notify_file), run_dir=str(run_dir)
+            )
+        assert record is not None and record["errors"] == 0
+
     def test_missing_record_file_is_a_noop(self, tmp_path):
         from run_history import finalize_run_record
 

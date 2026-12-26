@@ -110,7 +110,12 @@ def finalize_run_record(record_file: str, *, status: str, notify_file: str, run_
         return None
     with open(record_file) as fh:
         record = json.load(fh)
-    record = record_run_end(record, status=status, **counts_from_notify(notify_file))
+    counts = counts_from_notify(notify_file)
+    if status != "success" and counts["errors"] == 0:
+        # The failing step died before writing its notify entry (e.g. a crash
+        # at config load); the run still failed, so never report zero errors.
+        counts["errors"] = 1
+    record = record_run_end(record, status=status, **counts)
     save_run_history(record)
     os.remove(record_file)
     if run_dir and os.path.isdir(run_dir):

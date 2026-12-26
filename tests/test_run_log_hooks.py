@@ -7,6 +7,7 @@ a run folder, its events, and an exit code the hooks never change.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -379,7 +380,8 @@ def test_a_malformed_budget_cannot_change_the_exit_code(tmp_path):
 RUNNER_BLOCK = ("# --- Runner identification ---", 'export RUNNER="${RUNNER:-')
 
 
-def _runner_for(tmp_path: Path, **env_overrides) -> str:
+def _runner_for(tmp_path: Path, launchctl: str | None = None, **env_overrides) -> str:
+    """Run the runner block; *launchctl* is what a stub ``launchctl print`` shows (None: no launchctl)."""
     script = tmp_path / "runner.sh"
     script.write_text(
         "#!/bin/bash\nset -euo pipefail\nhostname() { echo testhost; }\n"
@@ -387,23 +389,68 @@ def _runner_for(tmp_path: Path, **env_overrides) -> str:
         + 'echo "$RUNNER|${TRIGGER:-}"\n',
         encoding="utf-8",
     )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for tool in ("id", "grep", "hostname", "cut", "cat"):
+        real = shutil.which(tool)
+        if real:
+            (bin_dir / tool).symlink_to(real)
+    if launchctl is not None:
+        stub = bin_dir / "launchctl"
+        (tmp_path / "launchctl.out").write_text(launchctl)
+        stub.write_text(
+            f'#!/bin/bash\n[ "$1" = print ] || exit 1\necho "$2" >> "{tmp_path}/launchctl.args"\ncat "{tmp_path}/launchctl.out"\n'
+        )
+        stub.chmod(0o755)
     env = {k: v for k, v in os.environ.items() if k not in ("RUNNER", "TRIGGER", "XPC_SERVICE_NAME")}
+    env["PATH"] = str(bin_dir)
     env.update(env_overrides)
-    result = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=10, env=env)
+    result = subprocess.run(["/bin/bash", str(script)], capture_output=True, text=True, timeout=10, env=env)
     assert result.returncode == 0, result.stderr
     return result.stdout.strip()
 
 
+RUN_SH_JOB = """gui/503/com.hgindra.podcastdrive = {
+\tprogram = /usr/bin/caffeinate
+\targuments = {
+\t\t/usr/bin/caffeinate
+\t\t-i
+\t\t/Users/me/Projects/PodcastDrive/run.sh
+\t}
+}
+"""
+OTHER_JOB = """gui/503/dev.kirocrew.gateway = {
+\tprogram = /usr/local/bin/node
+\targuments = {
+\t\t/usr/local/bin/node
+\t\tgateway.js
+\t}
+}
+"""
+
+
 class TestRunnerTrigger:
-    def test_launchd_job_label_means_schedule(self, tmp_path):
-        assert _runner_for(tmp_path, XPC_SERVICE_NAME="com.hgindra.podcastdrive") == "testhost/schedule|schedule"
+    def test_launchd_job_that_runs_run_sh_means_schedule(self, tmp_path):
+        out = _runner_for(tmp_path, launchctl=RUN_SH_JOB, XPC_SERVICE_NAME="com.hgindra.podcastdrive")
+        assert out == "testhost/schedule|schedule"
+        assert (tmp_path / "launchctl.args").read_text().strip().endswith("/com.hgindra.podcastdrive")
+
+    def test_shell_started_under_another_launchd_agent_stays_manual(self, tmp_path):
+        """A tmux server or gateway agent passes its XPC_SERVICE_NAME to every shell it starts."""
+        out = _runner_for(tmp_path, launchctl=OTHER_JOB, XPC_SERVICE_NAME="dev.kirocrew.gateway")
+        assert out == "testhost/manual|"
+
+    def test_without_launchctl_a_label_alone_stays_manual(self, tmp_path):
+        assert _runner_for(tmp_path, XPC_SERVICE_NAME="com.hgindra.podcastdrive") == "testhost/manual|"
 
     @pytest.mark.parametrize("xpc", ["", "0", "application.com.googlecode.iterm2.12345.67890"])
     def test_interactive_shells_stay_manual(self, tmp_path, xpc):
-        assert _runner_for(tmp_path, XPC_SERVICE_NAME=xpc) == "testhost/manual|"
+        assert _runner_for(tmp_path, launchctl=RUN_SH_JOB, XPC_SERVICE_NAME=xpc) == "testhost/manual|"
+        assert not (tmp_path / "launchctl.args").exists()
 
     def test_explicit_trigger_wins(self, tmp_path):
-        assert _runner_for(tmp_path, XPC_SERVICE_NAME="com.x.y", TRIGGER="webhook") == "testhost/webhook|webhook"
+        out = _runner_for(tmp_path, launchctl=RUN_SH_JOB, XPC_SERVICE_NAME="com.x.y", TRIGGER="webhook")
+        assert out == "testhost/webhook|webhook"
 
 
 # ---------------------------------------------------------------------------
